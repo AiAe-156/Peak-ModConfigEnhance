@@ -109,7 +109,7 @@ internal sealed partial class OverviewPage
                 var row = OverviewUi.Panel("Group_" + group.id, content, Color.Lerp(ModConfigLook.Surface(new Color(.1f, .11f, .12f, .95f)), Parse(group.color), depth <= 1 ? .14f : .09f));
                 float height = depth <= 1 ? 32 : 28;
                 float railX = 0;
-                int railLevel = 0; foreach (var level in tree.Chain(group.id)) { var rail = OverviewUi.Rail("Rail", row, Parse(level.color)); float rw = GroupRailShape.Width(OverviewListView.RailWidth, railLevel); var (ry, rh) = GroupRailShape.Vertical(0, height, railLevel); OverviewUi.Place(rail, railX, ry, rw, rh); railX += rw + OverviewListView.RailGap; railLevel++; }
+                int railLevel = 0; foreach (var level in tree.Chain(group.id)) { var rail = OverviewUi.Rail("Rail", row, Parse(level.color)); float rw = GroupRailShape.Width(OverviewListView.RailWidth, railLevel); var (ry, rh) = GroupRailShape.Vertical(0, height, railLevel); OverviewUi.Place(rail, railX, ry, rw, rh); railLevel++; railX = railLevel * OverviewListView.GroupIndent; }
                 string id = group.id;
                 var members = proposal.PackageGroup.Where(p => p.Value == id).Select(p => GroupFolderPlanner.Leaf(p.Key)).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
                 bool open = expanded.Contains(id);

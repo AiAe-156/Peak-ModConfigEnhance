@@ -1,6 +1,6 @@
 {
   "name": "ModConfigEnhance",
-  "version_number": "1.1.0",
+  "version_number": "1.1.3",
   "website_url": "https://github.com/AiAe-156/Peak-ModConfigEnhance",
   "description": "ModConfig settings page upgrades: tree sidebar, info panel, built-in translation. Plus a Mod overview: mod list with custom groups, one-page keybindings with controller combos, and a log viewer. Fully offline.",
   "dependencies": [

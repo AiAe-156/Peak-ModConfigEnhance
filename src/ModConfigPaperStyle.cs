@@ -143,7 +143,7 @@ internal static class ModConfigPaperStyle
         }
     }
 
-    private static Image? FindBackdrop(GameObject root)
+    internal static Image? FindBackdrop(GameObject root)
     {
         SettingsUICell? cell = root.GetComponent<SettingsUICell>();
         Image? best = null;

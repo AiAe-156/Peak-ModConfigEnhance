@@ -1,56 +1,93 @@
 #nullable enable
 using System;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using PEAKLib.ModConfig;
+using UnityEngine.UI;
 using Zorro.Settings;
 using Zorro.Settings.UI;
 
 namespace ModConfigEnhance;
 
-/// <summary>
-/// PEAK 3.1.0 changed <see cref="FloatSettingUI"/> to show every slider value through a new private
-/// <c>GetFormattedString</c>, which for the default display type returns <c>value.ToString("0")</c>. That was meant for
-/// the game's own sliders, but PEAKLib.ModConfig's float/double settings reuse the same cell, so every mod parameter
-/// lost its decimals (0.35 → "0", 1.25 → "1"). Worse, the cell's <c>OnChanged</c> re-parses the field on every
-/// keystroke and writes the rounded text back, so typing "1.25" ends up storing a wrong value.
-///
-/// This patch only takes over for settings that belong to a mod (<see cref="IBepInExProperty"/>): their values are
-/// shown with up to three decimals ("0.###"), and while the user is typing in the field the text is left as typed so
-/// the value is parsed from what they entered. The game's own settings are untouched and keep the new look.
-/// </summary>
 internal static class ModFloatDisplayPatch
 {
+    private static readonly ConditionalWeakTable<Slider, FloatSettingUI> Bound = new();
     internal static string State { get; private set; } = "not installed";
 
     internal static void Apply(Harmony harmony)
     {
         try
         {
-            var target = AccessTools.Method(typeof(FloatSettingUI), "GetFormattedString", new[] { typeof(float) });
-            if (target == null) { State = "GetFormattedString not found (game older than 3.1.0); nothing to fix"; return; }
-            harmony.Patch(target, prefix: new HarmonyMethod(typeof(ModFloatDisplayPatch), nameof(Prefix)));
+            BindCell(harmony, typeof(FloatSettingUI), "GetFormattedString");
+            var custom = typeof(IBepInExProperty).Assembly.GetType(
+                "PEAKLib.ModConfig.SettingOptions.SettingUI.BepInExFloat_SettingUI");
+            if (custom != null && typeof(FloatSettingUI).IsAssignableFrom(custom))
+                BindCell(harmony, custom, "GetFormattedStringFromFloat");
+
+            var set = AccessTools.DeclaredMethod(typeof(Slider), "Set", new[] { typeof(float), typeof(bool) });
+            if (set == null) { State = "display only (Slider.Set unavailable)"; return; }
+            harmony.Patch(set, prefix: new HarmonyMethod(typeof(ModFloatDisplayPatch), nameof(SliderPrefix)));
             State = "installed";
         }
         catch (Exception ex) { State = "failed: " + ex.Message; Plugin.Log.LogWarning("[小数显示] 补丁挂载失败：" + ex.Message); }
     }
 
-    private static bool Prefix(FloatSettingUI __instance, float value, ref string __result)
+    private static void BindCell(Harmony harmony, Type type, string formatter)
     {
-        if (__instance == null || __instance._listeningSetting is not IBepInExProperty) return true;
-        // While the field has focus the user is typing: hand back their own text so the next keystroke parses what
-        // they typed, instead of the cell overwriting "1.2" with a re-formatted value mid-edit.
+        var format = AccessTools.DeclaredMethod(type, formatter, new[] { typeof(float) });
+        if (format != null && format.ReturnType == typeof(string) && !format.IsStatic)
+            harmony.Patch(format, prefix: new HarmonyMethod(typeof(ModFloatDisplayPatch), nameof(Prefix)));
+
+        var setup = AccessTools.DeclaredMethod(type, "Setup", new[] { typeof(Setting), typeof(ISettingHandler) });
+        if (setup != null && !setup.IsStatic)
+            harmony.Patch(setup, prefix: new HarmonyMethod(typeof(ModFloatDisplayPatch), nameof(BeforeSetup)),
+                postfix: new HarmonyMethod(typeof(ModFloatDisplayPatch), nameof(AfterSetup)));
+    }
+
+    private static void BeforeSetup(FloatSettingUI __instance)
+    {
+        if (__instance.slider != null) Bound.Remove(__instance.slider);
+    }
+
+    private static void AfterSetup(FloatSettingUI __instance, Setting __0)
+    {
+        var slider = __instance.slider;
+        if (slider == null || !ReferenceEquals(__instance._listeningSetting, __0) || !IsNumber(__instance)) return;
+        Bound.Remove(slider);
+        Bound.Add(slider, __instance);
+    }
+
+    private static bool IsNumber(FloatSettingUI cell) =>
+        cell._listeningSetting is FloatSetting setting && setting is IBepInExProperty &&
+        setting.GetDisplayType() == FloatSetting.DisplayType.Number;
+
+    private static bool IsBound(Slider slider) =>
+        Bound.TryGetValue(slider, out var cell) && cell != null &&
+        cell.slider == slider && !slider.wholeNumbers && IsNumber(cell);
+
+    private static void SliderPrefix(Slider __instance, ref float __0, bool __1)
+    {
+        if (!__1 || !IsBound(__instance) || __0 == __instance.value) return;
+        __0 = SliderPrecision.Snap(__0, __instance.minValue, __instance.maxValue);
+    }
+
+    internal static float Step(Slider slider, float original) => IsBound(slider)
+        ? SliderPrecision.Step(original, slider.minValue, slider.maxValue) : original;
+
+    private static bool Prefix(FloatSettingUI __instance, float __0, ref string __result)
+    {
+        if (__instance == null || !IsNumber(__instance)) return true;
         var field = __instance.inputField;
-        if (field != null && field.isFocused && float.TryParse(field.text, NumberStyles.Float, CultureInfo.CurrentCulture, out float typed)
-            && Math.Abs(typed - value) < 1e-6f)
+        if (field != null && field.isFocused && float.TryParse(field.text, NumberStyles.Float,
+                CultureInfo.CurrentCulture, out float typed) && typed == __0)
         {
             __result = field.text;
             return false;
         }
-        __result = Format(value);
+
+        var setting = (FloatSetting)__instance._listeningSetting!;
+        __result = SliderPrecision.Format(__0, setting.MinValue, setting.MaxValue);
         return false;
     }
-
-    /// <summary>Up to three decimals, no trailing zeros; integers stay plain ("2", "0.35", "1.25", "0.001").</summary>
-    internal static string Format(float value) => value.ToString("0.###", CultureInfo.CurrentCulture);
 }

@@ -110,7 +110,7 @@ internal sealed class OverviewHotkeyView : IDisposable
         _search = OverviewUi.Input(_tools, ""); _search.characterLimit = 256;
         _search.textComponent.fontSize = 16;
         _placeholder = OverviewUi.Text(_search.transform, "", 15); OverviewUi.Fill(_placeholder.rectTransform, 4); _placeholder.color = OverviewUi.Muted; _search.placeholder = _placeholder;
-        _search.onValueChanged.AddListener(v => { _query = v; Render(); });
+        SearchDebounce.Attach(_search, v => { _query = v; Render(); });
         var host = OverviewUi.Rect("Scroll", _root); OverviewUi.Fill(host); host.offsetMax = new Vector2(0, -73);
         _viewport = OverviewUi.Panel("Viewport", host, Color.clear); OverviewUi.Fill(_viewport); _viewport.offsetMax = new Vector2(-15, 0); _viewport.gameObject.AddComponent<RectMask2D>();
         _content = OverviewUi.Rect("Rows", _viewport); _content.anchorMin = new Vector2(0, 1); _content.anchorMax = Vector2.one; _content.pivot = new Vector2(0, 1);
@@ -240,12 +240,12 @@ internal sealed class OverviewHotkeyView : IDisposable
             float keyWidth = Mathf.Min(keyLimit, Mathf.Max(74, Mathf.Max(
                 KeyWidth(Service.Entries.Select(e => e.CurrentLabel).Concat(Service.Entries.Select(e => e.DefaultLabel))),
                 new[] { Loc.T("Keyboard", "键盘按键", "鍵盤按鍵"), Loc.T("Controller", "手柄按键", "手把按鍵"), Loc.T("Mod default", "模组默认", "模組預設") }.Max(s => Measure(s, 16)) + 12)));
-            float xDesc = xName + nameColumn, xCurrent = width - keyWidth * 3 - conflictWidth, xPad = xCurrent + keyWidth, xConflict = xPad + keyWidth, xModDefault = xConflict + conflictWidth;
+            float xDesc = xName + nameColumn, xCurrent = width - keyWidth * 3 - conflictWidth, xConflict = xCurrent + keyWidth, xPad = xConflict + conflictWidth, xModDefault = xPad + keyWidth;
             Label(_header, Loc.T("Setting", "配置项名", "設定項名"), xName, 1, xDesc - xName - 6, 30);
             Label(_header, Loc.T("Description", "短说明", "短說明"), xDesc, 1, xCurrent - xDesc - 6, 30);
             var currentTitle = Label(_header, Loc.T("Keyboard", "键盘按键", "鍵盤按鍵"), xCurrent, 1, keyWidth - 4, 30); currentTitle.alignment = TextAlignmentOptions.Midline;
             var padTitle = Label(_header, Loc.T("Controller", "手柄按键", "手把按鍵"), xPad, 1, keyWidth - 4, 30, PadAccent); padTitle.alignment = TextAlignmentOptions.Midline;
-            var conflictTitle = Label(_header, Loc.T("Conflict", "冲突", "衝突"), xConflict, 1, xModDefault - xConflict - 2, 30); conflictTitle.alignment = TextAlignmentOptions.Midline;
+            var conflictTitle = Label(_header, Loc.T("Conflict", "冲突", "衝突"), xConflict, 1, conflictWidth - 2, 30); conflictTitle.alignment = TextAlignmentOptions.Midline;
             var defaultTitle = Label(_header, Loc.T("Mod default", "模组默认", "模組預設"), xModDefault, 1, keyWidth - 4, 30, OverviewUi.Green); defaultTitle.alignment = TextAlignmentOptions.Midline;
             foreach (var columnTitle in new[] { currentTitle, padTitle, conflictTitle, defaultTitle })
             {
@@ -265,6 +265,20 @@ internal sealed class OverviewHotkeyView : IDisposable
             bool foldApplies = _filter == 0 && string.IsNullOrWhiteSpace(_query);
             float y = 0;
             var emitted = new HashSet<string>(StringComparer.Ordinal);
+            // 1.1.2.a（同步 IGMM 2026-11-22，用户实测：子分组竖线不连、成员没缩进）：与模组列表同一套几何（GroupRowGeometry）。本页各行之间固定留 2 的空隙；
+            // 竖线一律挂在该行自己身上（内容区的每个子物件都是一行，另挂会多出对象）：成员行（模组行、配置项行）
+            // 从 modX / 28 起，竖线按内容区坐标画在行左边之外（rowX = 该行在内容区的 x）。
+            const float RowGap = 2;
+            void ChainRails(Transform row, string id, float rowX, float height, bool header, float gapAbove)
+            {
+                if (!grouped || !tree.Contains(id)) return;
+                var chain = tree.Chain(id);
+                foreach (var shape in GroupRowGeometry.Rails(chain.Count, header, height, gapAbove, 0, OverviewListView.RailWidth, OverviewListView.GroupIndent))
+                {
+                    var rail = OverviewUi.Rail("GroupRail", row, ColorUtility.TryParseHtmlString(chain[shape.Level].color, out var lc) ? lc : OverviewUi.Muted);
+                    OverviewUi.Place(rail, shape.X - rowX, shape.Y, shape.Width, shape.Height);
+                }
+            }
             // = IGMM Header()：分组标题（色条按层级、箭头折叠、名称 + 浅色描述）；第 8a 章加双击 / Y / 右键分组菜单。
             void Header(string id)
             {
@@ -274,13 +288,7 @@ internal sealed class OverviewHotkeyView : IDisposable
                 bool folded = foldApplies && groupRepo!.State.collapsedGroups.Contains(id);
                 float height = depth <= 1 ? 34 : 30;
                 var row = OverviewUi.Panel("Group_" + id, _content, Color.Lerp(ModConfigLook.Surface(new Color(.1f, .11f, .12f, .95f)), new Color(color.r, color.g, color.b, .95f), depth <= 1 ? .14f : .09f)); OverviewUi.Place(row, 0, y, width, height);
-                float railX = 0; int railLevel = 0;
-                foreach (var level in group == null ? new List<OverviewGroup>() : tree.Chain(id))
-                {
-                    var rail = OverviewUi.Rail("GroupRail", row, ColorUtility.TryParseHtmlString(level.color, out var lc) ? lc : OverviewUi.Muted);
-                    float rw = GroupRailShape.Width(OverviewListView.RailWidth, railLevel); var (ry, rh) = GroupRailShape.Vertical(0, height, railLevel);
-                    OverviewUi.Place(rail, railX, ry, rw, rh); railX += rw + OverviewListView.RailGap; railLevel++;
-                }
+                if (group != null) ChainRails(row, id, 0, height, true, y > 0 ? RowGap : 0); // y 此时是本标题的上边
                 Button arrow = null!; _grid.Add(new List<Selectable>());
                 arrow = OverviewUi.IconButton(row, folded ? "triangle-right" : "triangle-down", () => ToggleGroup(id), 22, 26); OverviewUi.Place((RectTransform)arrow.transform, 6 + indent, depth <= 1 ? 3 : 2, 22, 26); Track(arrow, "group:" + id);
                 arrow.gameObject.AddComponent<OverviewHotkeyTextAction>().ContextRequested = () => GroupMenu(group, (RectTransform)arrow.transform);
@@ -296,7 +304,7 @@ internal sealed class OverviewHotkeyView : IDisposable
             foreach (var grouping in visible.GroupBy(e => GroupOfMod(e.Mod)))
             {
             string groupId = grouping.Key;
-            float modX = 0; Color? modRailColor = null;
+            float modX = 0, memberIndent = 0; Color? modRailColor = null;
             if (grouped)
             {
                 // Every ancestor header first, so a subgroup is never shown without its parent; a header under a collapsed ancestor folds away.
@@ -305,7 +313,8 @@ internal sealed class OverviewHotkeyView : IDisposable
                 Header(groupId);
                 if (foldApplies && groupRepo!.State.collapsedGroups.Contains(groupId)) continue;
                 modRailColor = ColorUtility.TryParseHtmlString(tree.Get(groupId)?.color ?? "", out var groupColor) ? groupColor : OverviewUi.Muted;
-                modX = 14 + (Math.Max(1, tree.Depth(groupId)) - 1) * OverviewListView.GroupIndent;
+                memberIndent = (Math.Max(1, tree.Depth(groupId)) - 1) * OverviewListView.GroupIndent;
+                modX = 14 + memberIndent;
             }
             float modWidth = width - modX;
             foreach (var modEntries in grouping.GroupBy(e => e.Mod.Id))
@@ -314,7 +323,8 @@ internal sealed class OverviewHotkeyView : IDisposable
                 var modRow = OverviewUi.Panel("Mod_" + mod.Id, _content, ModConfigLook.Surface(new Color(.11f, .13f, .15f, .75f))); OverviewUi.Place(modRow, modX, y, modWidth, 32);
                 _grid.Add(new List<Selectable>());
                 var modArrow = OverviewUi.IconButton(modRow, collapsed ? "triangle-right" : "triangle-down", () => ToggleMod(mod.Id), 20, 24); OverviewUi.Place((RectTransform)modArrow.transform, 4, 4, 20, 24); Track(modArrow, "mod:" + mod.Id);
-                if (modRailColor is Color railColor) { var modRail = OverviewUi.Rail("GroupRail", modRow, railColor); OverviewUi.Place(modRail, 0, 0, 2, 32); }
+                if (grouped && tree.Contains(groupId)) ChainRails(modRow, groupId, modX, 32, false, RowGap);
+                else if (modRailColor is Color railColor) { var modRail = OverviewUi.Rail("GroupRail", modRow, railColor); OverviewUi.Place(modRail, 0, 0, 2, 32); }
                 var name = Label(modRow, OverviewLanguageBridge.DisplayNameWithOriginal(mod), 28, 0, modWidth - 64, 30, OverviewUi.Ivory, 18); name.richText = true; OverviewUi.ReadableName(name, modWidth - 64);
                 Hint(name.gameObject, mod.RawName + (mod.PluginVersion.Length > 0 ? "  v" + mod.PluginVersion : "") + "\n" + mod.Guid);
                 if (_openSettings != null)
@@ -333,9 +343,12 @@ internal sealed class OverviewHotkeyView : IDisposable
                 if (collapsed) continue;
                 foreach (var entry in modEntries)
                 {
-                    const float rowIndent = 28; _grid.Add(new List<Selectable>());
+                    // 1.1.2.a（同步 IGMM 2026-11-22）：配置项行跟着模组行按分组层级缩进；名称列起点不得早于行内 20，其余各列位置不变。
+                    float rowIndent = 28 + memberIndent; _grid.Add(new List<Selectable>());
                     var item = OverviewUi.Panel("Key_" + entry.Id, _content, ModConfigLook.Surface(new Color(.1f, .11f, .13f, .45f))); OverviewUi.Place(item, rowIndent, y, width - rowIndent, 34);
-                    var label = Label(item, entry.Name, xName - rowIndent, 2, xDesc - xName - 6, 30, OverviewUi.Ivory, 16); Hint(label.gameObject, entry.Section + " → " + entry.Key);
+                    ChainRails(item, groupId, rowIndent, 34, false, RowGap);
+                    float labelX = Mathf.Max(xName, rowIndent + 20);
+                    var label = Label(item, entry.Name, labelX - rowIndent, 2, Mathf.Max(20, xDesc - labelX - 6), 30, OverviewUi.Ivory, 16); Hint(label.gameObject, entry.Section + " → " + entry.Key);
                     var desc = TextButton(item, entry.ShortDescription, () => { if (GamepadSupport.IsGamepad) EditDescription(entry); }, xDesc - rowIndent, 2, xCurrent - xDesc - 6, 30, OverviewUi.Muted); Track(desc, entry.Id + ":description");
                     Hint(desc.gameObject, entry.ShortDescription + "\n" + Loc.T("Double-click (controller: A) to write a short description in the current language.", "双击（手柄按 A）可为当前语言写一句短说明。", "雙擊（手把按 A）可為目前語言寫一句短說明。"));
                     desc.gameObject.AddComponent<OverviewHotkeyTextAction>().DoubleClicked = () => EditDescription(entry);
@@ -358,11 +371,11 @@ internal sealed class OverviewHotkeyView : IDisposable
                     current.gameObject.AddComponent<OverviewHotkeyTextAction>().ContextRequested = () => KeyMenu(entry, (RectTransform)current.transform, KeyColumn.Keyboard);
 
                     bool padConflict = native ? entry.Conflicts.Count > 0 : entry.Conflicts.Any(c => c.Combo), keyConflict = !native && entry.Conflicts.Any(c => !c.Combo);
-                    string conflictText = padConflict && keyConflict ? Loc.T("← Duplicate →", "← 重复键 →", "← 重複鍵 →") : padConflict ? Loc.T("← Duplicate", "← 重复键", "← 重複鍵") : Loc.T("Duplicate →", "重复键 →", "重複鍵 →");
+                    string conflictText = padConflict && keyConflict ? Loc.T("← Duplicate →", "← 重复键 →", "← 重複鍵 →") : padConflict ? Loc.T("Duplicate →", "重复键 →", "重複鍵 →") : Loc.T("← Duplicate", "← 重复键", "← 重複鍵"); // 2026-11-24（用户）：冲突列在键盘与手柄列中间，← 指键盘、→ 指手柄
                     if (entry.Conflicts.Count > 0)
                     {
                         Button warning = null!;
-                        warning = TextButton(item, conflictText, () => OpenConflicts(entry, (RectTransform)warning.transform), xConflict - rowIndent, 2, xModDefault - xConflict - 2, 30, new Color(.95f, .65f, .35f));
+                        warning = TextButton(item, conflictText, () => OpenConflicts(entry, (RectTransform)warning.transform), xConflict - rowIndent, 2, conflictWidth - 2, 30, new Color(.95f, .65f, .35f));
                         Track(warning, entry.Id + ":conflict");
                         warning.gameObject.AddComponent<OverviewHotkeyTextAction>().ContextRequested = () => KeyMenu(entry, (RectTransform)warning.transform);
                         Hint(warning.gameObject, string.Join("\n", entry.Conflicts.Select(k => k.IsGame
@@ -407,7 +420,7 @@ internal sealed class OverviewHotkeyView : IDisposable
         var combo = GamepadCombos.For(e.Id);
         string text = e.Name + "\n" + e.Key + "\n" + e.Section + "\n" + OverviewLanguageBridge.GetDisplayName(e.Mod) + "\n" + e.Mod.RawName + "\n" + e.ShortDescription
             + "\n" + e.CurrentLabel + "\n" + e.DefaultLabel + (combo != null ? "\n" + GamepadCombos.Label(combo) : "");
-        return text.IndexOf(_query, StringComparison.OrdinalIgnoreCase) >= 0;
+        return OverviewSearchText.MatchesText(_query, text);
     }
     private string FilterLabel() => _filter == 1 ? Loc.T("Conflicts", "重复", "重複") : _filter == 2 ? Loc.T("Unbound", "未绑定", "未綁定") : Loc.T("All", "全部", "全部");
     private void SetFilter(int filter) { _filter = filter; Render(); }

@@ -141,7 +141,7 @@ internal sealed class OverviewCascade : MonoBehaviour
     /// <summary>
     /// 原版是整列一条队列、从第一项排到最后一项，屏幕外的项目照样轮到、照样出声。这里唯一的偏差是起点：
     /// 概览页会保留滚动位置，所以从视口里的第一行起排，每一拍同时往下、往上各推进一行（与左栏 SidebarCascade 同样的做法），
-    /// 一直排到两头为止，中途不因滚动重排。
+    /// 一直排到两头为止，中途不因滚动重排。拍的划分走 <see cref="RevealOrder.Waves"/>（三页共用，1.1.2.a 同步 IGMM 2026-11-21）。
     /// </summary>
     private void Queue()
     {
@@ -149,12 +149,9 @@ internal sealed class OverviewCascade : MonoBehaviour
         for (int i = 0; i < _targets.Count; i++)
             if (Visible(_targets[i].Bounds)) { start = i; break; }
         if (start < 0) return;
-        Enqueue(_targets[start], 0);
-        for (int distance = 1; start - distance >= 0 || start + distance < _targets.Count; distance++)
-        {
-            if (start + distance < _targets.Count) Enqueue(_targets[start + distance], distance);
-            if (start - distance >= 0) Enqueue(_targets[start - distance], distance);
-        }
+        var waves = RevealOrder.Waves(_targets.Count, start);
+        for (int wave = 0; wave < waves.Count; wave++)
+            foreach (int index in waves[wave]) Enqueue(_targets[index], wave);
     }
 
     private void Enqueue(Row row, int wave)

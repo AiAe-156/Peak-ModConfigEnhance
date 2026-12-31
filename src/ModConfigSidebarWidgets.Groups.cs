@@ -205,6 +205,7 @@ internal static partial class ModConfigSidebarWidgets
         private readonly HashSet<GameObject> _collapsedHidden = new HashSet<GameObject>();
         private readonly HashSet<string> _shownGroups = new HashSet<string>(StringComparer.Ordinal);
         private bool _built;
+        private readonly SidebarGroupDeferral _groupDeferral = new SidebarGroupDeferral(); // 1.1.2.a 同步 IGMM 2026-11-21
         private int _groupLanguageRevision = -1, _groupSettingsCount = -1, _groupPluginsCount = -1;
         private string _lastGroupSummary = "";
 
@@ -363,6 +364,48 @@ internal static partial class ModConfigSidebarWidgets
         }
 
         /// <summary>置顶蓝条 + 分组色条：置顶时分组条紧贴蓝条右侧，否则分组条占蓝条的位置。未分组不画分组条。</summary>
+        private const float GroupHeaderIndentStep = 12f;
+
+        /// <summary>2026-11-22（用户实测：子分组竖线离小三角太远）：每一级竖线之间的横向步长。两级以内 = 标题缩进步长（竖线贴着该级小三角）；
+        /// 成员行的导出 / 置顶勾选框不随层级右移，所以更深的分组树把步长收窄，竖线不压到勾选框上。</summary>
+        private float RailStep()
+        {
+            int deepest = 1;
+            foreach (string id in _groupColors.Keys)
+            {
+                if (_groupTree.Contains(id)) deepest = Math.Max(deepest, _groupTree.Depth(id));
+            }
+
+            return deepest <= 2 ? GroupHeaderIndentStep : (ModConfigTreeLayoutPatch.ModTextIndent - 2f) / (deepest - 1);
+        }
+
+        /// <summary>2026-11-22（用户实测：子分组里的模组没有缩进）：分组段里的成员行，名称按层级右移（与分组标题同一步长）；置顶行、未分组行不缩进。</summary>
+        private float MemberTextIndent(RowWidgets widgets)
+        {
+            if (IsPinnedRow(widgets) || widgets.GroupId.Length == 0 || !_groupColors.ContainsKey(widgets.GroupId) || !_groupTree.Contains(widgets.GroupId))
+            {
+                return 0f;
+            }
+
+            return GroupRowGeometry.MemberIndent(_groupTree.Depth(widgets.GroupId), GroupHeaderIndentStep);
+        }
+
+        private void ApplyMemberIndent(RowWidgets widgets)
+        {
+            if (widgets.Text == null)
+            {
+                return;
+            }
+
+            Vector4 margin = widgets.Text.margin;
+            float wanted = TextIndent + MemberTextIndent(widgets);
+            if (!Mathf.Approximately(margin.x, wanted))
+            {
+                margin.x = wanted;
+                widgets.Text.margin = margin;
+            }
+        }
+
         private void UpdateRowMarks(RowWidgets widgets)
         {
             bool pinned = IsPinnedRow(widgets);
@@ -371,6 +414,7 @@ internal static partial class ModConfigSidebarWidgets
                 widgets.Accent.SetActive(pinned);
             }
 
+            ApplyMemberIndent(widgets);
             if (widgets.GroupRail == null)
             {
                 return;
@@ -385,13 +429,32 @@ internal static partial class ModConfigSidebarWidgets
 
             widgets.GroupRail.color = _groupColors[widgets.GroupId];
             float left = pinned ? PinnedRailLeft : 0f;
-            // Ancestors' rails sit to the left of the own-group rail, like the overview list. Each deeper level is
-            // thinner and shorter (bottom-aligned), see GroupRailShape.
+            // Ancestors' rails sit to the left of the own-group rail, like the overview list.
+            // 1.1.2.a（同步 IGMM 2026-11-22，用户实测：子分组竖线不连）：分组段里的成员行各级满高并向上画进行间距（GroupRowGeometry），
+            // 与标题、上一行连成一条；置顶区的行不在分组段里，保留原来「每级变短」的样子。
             List<OverviewGroup> chain = _groupTree.Chain(widgets.GroupId);
             int ancestors = Math.Max(0, chain.Count - 1);
-            GroupRailShape.Stretch(widgets.GroupRail.rectTransform, GroupRailShape.X(left, RailWidth, 1f, ancestors),
-                GroupRailShape.Width(RailWidth, ancestors), 4f, ancestors);
-            SyncAncestorRails(widgets, chain, left);
+            if (pinned)
+            {
+                GroupRailShape.Stretch(widgets.GroupRail.rectTransform, GroupRailShape.X(left, RailWidth, 1f, ancestors),
+                    GroupRailShape.Width(RailWidth, ancestors), 4f, ancestors);
+            }
+            else
+            {
+                ChainRail(widgets.GroupRail.rectTransform, GroupRowGeometry.StepX(left, RailStep(), ancestors), GroupRailShape.Width(RailWidth, ancestors), ancestors, chain.Count, false);
+            }
+
+            SyncAncestorRails(widgets, chain, left, pinned);
+        }
+
+        /// <summary>1.1.2.a（同步 IGMM 2026-11-22）：成员行的竖线（满高、向上画进行间距；标题本级按层级变短、底端对齐），见 <see cref="GroupRowGeometry.Stretch"/>。</summary>
+        private static void ChainRail(RectTransform rect, float x, float width, int level, int levels, bool header)
+        {
+            (float top, float offset) = GroupRowGeometry.Stretch(level, levels, header, ModConfigTreeLayoutPatch.RowSpacing);
+            rect.anchorMin = new Vector2(0f, 0f);
+            rect.anchorMax = new Vector2(0f, top);
+            rect.offsetMin = new Vector2(x, 0f);
+            rect.offsetMax = new Vector2(x + width, offset);
         }
 
         /// <summary>标题文字 = 分组名 + 段内（不含置顶）成员数。</summary>
@@ -415,7 +478,7 @@ internal static partial class ModConfigSidebarWidgets
         private Color GroupColorOf(string id) => _groupColors.TryGetValue(id, out Color color) ? color : ParseGroupColor(_groupTree.Get(id)?.color);
 
         /// <summary>Extra rails to the left of a member row's own rail, one per ancestor group, created on demand.</summary>
-        private void SyncAncestorRails(RowWidgets widgets, List<OverviewGroup> chain, float left)
+        private void SyncAncestorRails(RowWidgets widgets, List<OverviewGroup> chain, float left, bool pinned)
         {
             if (widgets.GroupRail == null) return;
             Transform row = widgets.GroupRail.transform.parent;
@@ -427,14 +490,21 @@ internal static partial class ModConfigSidebarWidgets
                 Image rail = existing != null ? existing.GetComponent<Image>() : MakeRail(row, "MCE_AncestorRail" + i);
                 rail.gameObject.SetActive(true);
                 rail.color = GroupColorOf(chain[i].id);
-                GroupRailShape.Stretch(rail.rectTransform, GroupRailShape.X(left, RailWidth, 1f, i), GroupRailShape.Width(RailWidth, i), 4f, i);
+                if (pinned)
+                {
+                    GroupRailShape.Stretch(rail.rectTransform, GroupRailShape.X(left, RailWidth, 1f, i), GroupRailShape.Width(RailWidth, i), 4f, i);
+                }
+                else
+                {
+                    ChainRail(rail.rectTransform, GroupRowGeometry.StepX(left, RailStep(), i), GroupRailShape.Width(RailWidth, i), i, chain.Count, false);
+                }
             }
         }
 
         private GroupSlot MakeGroupHeader(string id, string name, string description, Color color, int depth, List<string> chain)
         {
             GroupSlot slot = new GroupSlot { Id = id, Name = name, Color = color, Depth = Math.Max(1, depth), Chain = chain };
-            float indent = (slot.Depth - 1) * 12f;
+            float indent = (slot.Depth - 1) * GroupHeaderIndentStep;
             GameObject row = new GameObject("MCE_Group_" + (id.Length > 0 ? id : "ungrouped"), typeof(RectTransform), typeof(Image), typeof(Button));
             row.transform.SetParent(ListContent, false);
             ModConfigTreeLayoutPatch.StyleRowFrame(row, GroupHeaderHeight);
@@ -446,11 +516,13 @@ internal static partial class ModConfigSidebarWidgets
             ModConfigPaperStyle.Apply(background, 8f);
 
             // One rail per level, ancestors first (the overview list draws them the same way).
-            for (int level = 0; level < Math.Max(1, chain.Count); level++)
+            // 1.1.2.a（同步 IGMM 2026-11-22）：祖先满高并向上画进行间距，本级变短、底端对齐（GroupRowGeometry），与上下成员行连成一条。
+            int levels = Math.Max(1, chain.Count);
+            for (int level = 0; level < levels; level++)
             {
                 Image rail = MakeRail(row.transform, "MCE_GroupRail");
                 rail.color = level < chain.Count - 1 ? GroupColorOf(chain[level]) : color;
-                GroupRailShape.Stretch(rail.rectTransform, GroupRailShape.X(0f, RailWidth, 1f, level), GroupRailShape.Width(RailWidth, level), 3f, level);
+                ChainRail(rail.rectTransform, GroupRowGeometry.StepX(0f, RailStep(), level), GroupRailShape.Width(RailWidth, level), level, levels, true);
             }
 
             GameObject arrow = new GameObject("Arrow", typeof(RectTransform), typeof(Image));

@@ -45,7 +45,21 @@ internal static partial class OverviewUi
     private static GameObject? _modalOpener;
     internal static void SetModalCloseHandler(Action? handler) => _modalCloseHandler = handler;
     /// <summary>下拉箭头（IGMM 工具行「更多 ▾」等用）。</summary>
-    internal const string Caret = "▾";
+    // 2026-11-24（用户日志：U+25BE 在 DarumaDropOne 及回退字体里找不到，刷了 400 多条缺字警告）：同 IGMM，按字体里实际有的字形退让。
+    private static string? _caret;
+    private static TMPro.TMP_FontAsset? _glyphFont;
+    internal static string Caret => Glyph(ref _caret, "▾", "▼", "v");
+    private static string Glyph(ref string? cached, params string[] candidates)
+    {
+        var font = FontFallbackSwapper.instance != null ? FontFallbackSwapper.instance.mainBaseFont : null;
+        if (cached != null && font == _glyphFont) return cached;
+        _glyphFont = font;
+        cached = candidates[candidates.Length - 1];
+        foreach (string candidate in candidates)
+            // 必须让 TMP 真的去源字体取字：动态图集里没渲染过的字形不在字符表里，只查表会把有的字也判成缺字。
+            if (font == null || font.HasCharacters(candidate, out _, true, true)) { cached = candidate; break; }
+        return cached;
+    }
     internal static bool HasModal => _modal != null || _confirmation != null;
     /// <summary>1.1.0: the topmost open dialog (confirmation over modal), for gamepad scrolling.</summary>
     internal static GameObject? TopLayer => _confirmation != null ? _confirmation : _modal;

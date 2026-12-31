@@ -33,7 +33,7 @@ internal static class OverviewSettingsNavigator
     internal static string Unavailable => _registered ? "" : _unavailable switch
     {
         Unavailability.Missing => Loc.T("Opening mod settings from here needs ModConfig and PEAKLib.UI.", "从这里打开模组设置需要 ModConfig 和 PEAKLib.UI。", "從這裡開啟模組設定需要 ModConfig 和 PEAKLib.UI。"),
-        Unavailability.Interface => Loc.T("This ModConfig / PEAKLib.UI version is not compatible with opening mod settings from here.", "当前 ModConfig / PEAKLib.UI 版本与这里的跳转不兼容。", "目前 ModConfig / PEAKLib.UI 版本與這裡的跳轉不相容。"),
+        Unavailability.Interface => Loc.T("The ModConfig/PEAKLib navigation interface is incompatible.", "ModConfig/PEAKLib 导航接口不匹配。", "ModConfig/PEAKLib 導航接口不匹配。"),
         _ => Loc.T("Mod settings navigation has not been initialized.", "模组设置导航尚未初始化。", "模組設定導覽尚未初始化。"),
     };
     private static readonly List<SettingsPageLifetime> Lifetimes = new();
@@ -56,28 +56,21 @@ internal static class OverviewSettingsNavigator
     internal static void Register(Harmony harmony)
     {
         if (_registered) return;
-        // 1.1.0（MCE 第 5 章，二次审查）：IGMM 要求版本号逐字等于 ModConfig 1.8.2 / PEAKLib.UI 1.7.2，但 MCE 的 manifest
-        // 声明 PEAKLib.UI 1.7.1，且 MCE 其他补丁对版本不符只记日志、照常挂载。这里也改成同样做法：版本只记日志，
-        // 真正的护栏是下面的结构检查（方法 / 字段找不到就不挂）。
-        if (!Chainloader.PluginInfos.TryGetValue(ModConfigSupport.Guid, out var modConfig) || !Chainloader.PluginInfos.TryGetValue(UiGuid, out var ui))
+        if (!Chainloader.PluginInfos.ContainsKey(ModConfigSupport.Guid) || !Chainloader.PluginInfos.ContainsKey(UiGuid))
         { _unavailable = Unavailability.Missing; return; }
-        string modConfigVersion = modConfig.Metadata.Version.ToString(), uiVersion = ui.Metadata.Version.ToString();
-        if (modConfigVersion != "1.8.2" || uiVersion != "1.7.2")
-            Plugin.Log.LogInfo($"[模组概览] 齿轮跳转按 ModConfig 1.8.2 / PEAKLib.UI 1.7.2 核对，当前是 {modConfigVersion} / {uiVersion}；结构检查通过就照常挂载。");
         try
         {
-            _parentMethod = AccessTools.Method(typeof(PeakChildPage), "GetParentPage", Type.EmptyTypes);
-            if (_parentMethod == null || AccessTools.Field(typeof(ModSettingsMenu), "search") == null ||
-                AccessTools.Field(typeof(ModSettingsMenu), "selectedSection") == null || AccessTools.Field(typeof(ModSettingsMenu), "selectedMod") == null)
-            { _unavailable = Unavailability.Interface; return; }
+            var parent = SettingsNavigationApi.ResolveParentMethod();
+            harmony.Patch(parent, postfix: new HarmonyMethod(PostfixMethod) { priority = Priority.Last });
+            _parentMethod = parent;
             _harmony = harmony;
-            harmony.Patch(_parentMethod, postfix: new HarmonyMethod(PostfixMethod) { priority = Priority.Last });
-            _registered = true; _unavailable = Unavailability.None;
+            _registered = true;
+            _unavailable = Unavailability.None;
         }
         catch (Exception ex)
         {
             _unavailable = Unavailability.Interface;
-            Plugin.Log.LogWarning("[模组概览] 齿轮跳转挂载失败：" + ex.Message);
+            Plugin.Log.LogWarning("[Overview] Cannot register mod settings navigation: " + ex);
         }
     }
     /// <summary>
@@ -178,6 +171,13 @@ internal static class OverviewSettingsNavigator
             if (mod == null && FocusJumpHotkeys(menu.MainPage)) return true;
             var selectable = target.GetComponent<Selectable>();
             if (selectable != null && EventSystem.current != null) EventSystem.current.SetSelectedGameObject(selectable.gameObject);
+            // 1.1.2.a 实测修正（用户 2026-11-27）：左栏把目标行滚进视野，键鼠态也滚（原来只有手柄态选中时才滚）。
+            // 用户 2026-11-27 复测：滚到了，但左栏逐行出现仍从顶上开始。先在同一帧立刻滚到位，再让逐行出现按新位置重定起点；
+            // Follow 留着兜底，之后几帧布局若还在变（分区行展开等）继续追。
+            var follow = target.GetComponent<GamepadSupport.FocusScrollIntoView>();
+            if (follow != null) { follow.SnapIntoView(); follow.Follow(); }
+            var cascade = menu.ModTabController.GetComponentInParent<SidebarCascade>();
+            if (cascade != null) cascade.Reanchor();
             return true;
         }
         catch (Exception ex)
@@ -321,6 +321,11 @@ internal static class OverviewSettingsNavigator
         private void OnDisable()
         {
             StopAllCoroutines();
+            if (JoinSettingsGuard.DeferClose(Page, CloseOrigin)) return;
+            CloseOrigin();
+        }
+        private void CloseOrigin()
+        {
             if (_context != null && ReferenceEquals(_context.Page, Page)) ClearOrigin();
         }
         private void OnDestroy()

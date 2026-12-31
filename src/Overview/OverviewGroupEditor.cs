@@ -38,6 +38,7 @@ internal sealed class OverviewGroupEditor : IDisposable
     private string _color = "#7CC7E6";
     private string _parentId = "", _initialParentId = "";
     private TextMeshProUGUI? _parentCaption;
+    private TextMeshProUGUI? _title; // 1.1.2.a：标题跟着上级变（EditorTitle）
     /// <summary>Parent for the next "new group" form, set by "New subgroup" entry points.</summary>
     internal string NewGroupParent = "";
     private readonly List<string> _custom = new();
@@ -98,7 +99,10 @@ internal sealed class OverviewGroupEditor : IDisposable
         _formCanvas = panel.gameObject.AddComponent<CanvasGroup>();
         panel.anchorMin = _embeddedHost == null ? new Vector2(.12f, .07f) : Vector2.zero;
         panel.anchorMax = _embeddedHost == null ? new Vector2(.88f, .93f) : Vector2.one; panel.offsetMin = panel.offsetMax = Vector2.zero;
-        var title = OverviewUi.Text(panel, group == null ? T("Create group", "创建分组", "創建分組") : T("Edit group", "编辑分组", "編輯分組"), 34);
+        // 1.1.2.a（同步 IGMM 2026-11-22，用户：建立分组时分不出是顶层还是子分组）：标题写清楚是新的顶层分组还是哪个分组下的子分组；
+        // 改上级时跟着变（RefreshParentCaption）。
+        var title = OverviewUi.Text(panel, EditorTitle(), 34); _title = title;
+        title.textWrappingMode = TextWrappingModes.NoWrap; title.overflowMode = TextOverflowModes.Ellipsis;
         TopStretch(title.rectTransform, 20, 15, 42, 40);
         var host = OverviewUi.Rect("GroupScroll", panel); OverviewUi.Fill(host); host.offsetMin = new Vector2(22, 66); host.offsetMax = new Vector2(-22, -66);
         var scroll = host.gameObject.AddComponent<ScrollRect>(); scroll.horizontal = false; scroll.vertical = true; scroll.scrollSensitivity = 40; scroll.movementType = ScrollRect.MovementType.Clamped;
@@ -370,8 +374,17 @@ internal sealed class OverviewGroupEditor : IDisposable
         ? Loc.T("New group ", "新分组", "新分組") : Loc.T("New subgroup ", "新子分组", "新子分組"), _repository.State.groups.Select(g => g.name));
     private void RefreshParentCaption()
     {
+        if (_title != null) _title.text = EditorTitle();
         if (_parentCaption == null) return;
         _parentCaption.text = _parentId.Length == 0 ? T("None (top level)", "无（顶层）", "無（頂層）") : new GroupTree(_repository.State.groups).Path(_parentId);
+    }
+
+    /// <summary>1.1.2.a（同步 IGMM 2026-11-22）：编辑现有分组 = 「编辑分组」；新建时顶层写「创建顶层分组」，有上级写「在「上级路径」下创建子分组」。</summary>
+    private string EditorTitle()
+    {
+        if (_group != null) return T("Edit group", "编辑分组", "編輯分組");
+        if (_parentId.Length == 0) return T("Create top-level group", "创建顶层分组", "創建頂層分組");
+        return Loc.F("Create a subgroup in \"{0}\"", "在「{0}」下创建子分组", "在「{0}」下創建子分組", new GroupTree(_repository.State.groups).Path(_parentId));
     }
     private string ParentReason(string reason) => reason == "depth" ? T("Groups nest at most three levels; this parent would go deeper.", "分组最多嵌套三层，选这个上级会超过三层。", "分組最多巢狀三層，選這個上級會超過三層。")
         : reason == "cycle" ? T("A group cannot go inside its own subgroup.", "分组不能放进它自己的子分组里。", "分組不能放進它自己的子分組裡。") : T("That parent group no longer exists.", "该上级分组已不存在。", "該上級分組已不存在。");
@@ -428,7 +441,7 @@ internal sealed class OverviewGroupEditor : IDisposable
     {
         CloseSecondary(false);
         if (_modal != null) { _modal.SetActive(false); UnityEngine.Object.Destroy(_modal); }
-        _modal = null; _name = null; _description = null; _palette = null; _colorCaption = null; _colorPreview = null; _formCanvas = null;
+        _modal = null; _name = null; _description = null; _palette = null; _colorCaption = null; _colorPreview = null; _formCanvas = null; _title = null;
         OpenEditors.Remove(this);
     }
     public void Dispose() => Close();

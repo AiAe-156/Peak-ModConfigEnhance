@@ -41,7 +41,8 @@ internal static class LanguageReadme
         | `export\` | Where "Export texts" and "Untranslated" write their files; log exports too when the save dialog cannot open |
         | `hotkeys.json` | Keybindings page: ignored duplicate warnings, folded mods |
         | `gamepad-combos.json` | Controller combos recorded on the keybindings page |
-        | `overview.json` | Mod overview: groups, folded groups, Hide disabled |
+        | `groups\` | One small file per group: name, colour, parent, order and its mods. A modpack only overwrites the group files it ships; groups you create are kept when it updates |
+        | `overview.json` | Mod overview: folded groups, Hide disabled, order of ungrouped mods |
         | `smart-grouping-offered` | You answered Not now to smart grouping (delete it to be asked again) |
         | `cache\` | Log window favourites and copies of the last 3 launches' logs; safe to delete |
         | `readme.md` | This note |
@@ -131,7 +132,7 @@ internal static class LanguageReadme
 
         - With groups, the keybindings page shows the same group headers (fold them with a click or L3 on the header; Y / right-click for the group menu).
 
-        **Personal files** (per machine, in `BepInEx\config\ModConfigEnhance\`): `overview.json` (groups, folded groups, Hide disabled), `hotkeys.json` (ignored duplicate warnings, folded mods), `gamepad-combos.json` (controller combos), `smart-grouping-offered` (you said Not now to smart grouping) and the `cache\` folder (log window favourites and copies of the last 3 launches' logs; safe to delete). Log exports land where you choose, or in `export\` when the save dialog cannot open. Keyboard keys themselves are written to each mod's own config.
+        **Personal files** (per machine, in `BepInEx\config\ModConfigEnhance\`): the `groups\` folder (one file per group), `overview.json` (folded groups, Hide disabled), `hotkeys.json` (ignored duplicate warnings, folded mods), `gamepad-combos.json` (controller combos), `smart-grouping-offered` (you said Not now to smart grouping) and the `cache\` folder (log window favourites and copies of the last 3 launches' logs; safe to delete). Log exports land where you choose, or in `export\` when the save dialog cannot open. Keyboard keys themselves are written to each mod's own config.
 
         ## Demo
 
@@ -146,7 +147,7 @@ internal static class LanguageReadme
 
         ## Dependencies
 
-        - **Required**: BepInEx 5, PEAKLib.Core, PEAKLib.UI, ModConfig 1.8.2
+        - **Required**: BepInEx 5, PEAKLib.Core, PEAKLib.UI, ModConfig
         - **Not needed**: XUnity AutoTranslator — this mod now translates by itself and no longer reads or changes anything of XUnity's. See the note below if you still have it installed.
         - **Optional**: TimeTheme (only its day/night state is read, for the PurpleAtNight colour theme)
         - **Do not install together with In-Game Mod Manager**: it already contains everything this mod does. When both are installed, **this mod does not load at all** and leaves one warning in the BepInEx log; remove one of the two.
@@ -288,7 +289,8 @@ internal static class LanguageReadme
         | `export\` | 「导出翻译」「补漏翻」写文件的地方；保存对话框打不开时，导出的日志也放这里 |
         | `hotkeys.json` | 快捷键设置页：忽略的重复提示、收起的模组 |
         | `gamepad-combos.json` | 快捷键设置页录的手柄组合键 |
-        | `overview.json` | 模组概览：分组、折叠的分组、隐藏已停用 |
+        | `groups\` | 每个分组一个小文件：名称、颜色、上级分组、排序和组内模组。整合包只覆盖它自带的分组文件；你自己建的分组在整合包更新时保留 |
+        | `overview.json` | 模组概览：折叠的分组、隐藏已停用、未分组模组的排序 |
         | `smart-grouping-offered` | 智能分组选过「不用了」（删掉后会再问） |
         | `cache\` | 日志窗口的收藏和最近 3 次启动的日志副本，可随时删除 |
         | `readme.md` | 本说明 |
@@ -378,7 +380,7 @@ internal static class LanguageReadme
 
         - 有分组时，快捷键设置页显示同样的分组标题（点击或在标题上按 L3 折叠；Y / 右键打开分组菜单）。
 
-        **个人文件**（本机，`BepInEx\config\ModConfigEnhance\` 下）：`overview.json`（分组、折叠的分组、隐藏已停用）、`hotkeys.json`（忽略的重复提示、收起的模组）、`gamepad-combos.json`（手柄组合键）、`smart-grouping-offered`（智能分组选过「不用了」）以及 `cache\` 文件夹（日志窗口的收藏和最近 3 次启动的日志副本，可随时删除）。导出的日志放在你选的位置，保存对话框打不开时放进 `export\`。键盘按键本身写在各模组自己的配置文件里。
+        **个人文件**（本机，`BepInEx\config\ModConfigEnhance\` 下）：`groups\` 文件夹（每个分组一个文件）、`overview.json`（折叠的分组、隐藏已停用）、`hotkeys.json`（忽略的重复提示、收起的模组）、`gamepad-combos.json`（手柄组合键）、`smart-grouping-offered`（智能分组选过「不用了」）以及 `cache\` 文件夹（日志窗口的收藏和最近 3 次启动的日志副本，可随时删除）。导出的日志放在你选的位置，保存对话框打不开时放进 `export\`。键盘按键本身写在各模组自己的配置文件里。
 
         ## 演示
 
@@ -393,7 +395,7 @@ internal static class LanguageReadme
 
         ## 依赖
 
-        - **必须**：BepInEx 5、PEAKLib.Core、PEAKLib.UI、ModConfig 1.8.2
+        - **必须**：BepInEx 5、PEAKLib.Core、PEAKLib.UI、ModConfig
         - **不再需要**：XUnity AutoTranslator——翻译已由本模组自己完成，不再读取或改动 XUnity 的任何东西。仍装着它的话见下方说明。
         - **可选**：TimeTheme（只读取它的昼夜状态，供「夜里自动紫色」主题使用）
         - **不要与 In-Game Mod Manager（游戏内模组管理器）同时安装**：它已经包含本模组的全部功能。两者同时安装时，**本模组整个不加载**，只在 BepInEx 日志里留一条警告；请删掉其中一个。
@@ -535,7 +537,8 @@ internal static class LanguageReadme
         | `export\` | 「導出翻譯」「補漏翻」寫檔案的地方；儲存對話框打不開時，匯出的日誌也放這裡 |
         | `hotkeys.json` | 快捷鍵設定頁：忽略的重複提示、收起的模組 |
         | `gamepad-combos.json` | 快捷鍵設定頁錄的手把組合鍵 |
-        | `overview.json` | 模組概覽：分組、摺疊的分組、隱藏已停用 |
+        | `groups\` | 每個分組一個小檔案：名稱、顏色、上層分組、排序和組內模組。整合包只覆寫它自帶的分組檔案；你自己建的分組在整合包更新時保留 |
+        | `overview.json` | 模組概覽：摺疊的分組、隱藏已停用、未分組模組的排序 |
         | `smart-grouping-offered` | 智慧分組選過「不用了」（刪掉後會再問） |
         | `cache\` | 日誌視窗的收藏和最近 3 次啟動的日誌副本，可隨時刪除 |
         | `readme.md` | 本說明 |
@@ -625,7 +628,7 @@ internal static class LanguageReadme
 
         - 有分組時，快捷鍵設定頁顯示同樣的分組標題（點擊或在標題上按 L3 摺疊；Y / 右鍵打開分組選單）。
 
-        **個人檔案**（本機，`BepInEx\config\ModConfigEnhance\` 下）：`overview.json`（分組、摺疊的分組、隱藏已停用）、`hotkeys.json`（忽略的重複提示、收起的模組）、`gamepad-combos.json`（手把組合鍵）、`smart-grouping-offered`（智慧分組選過「不用了」）以及 `cache\` 資料夾（日誌視窗的收藏和最近 3 次啟動的日誌副本，可隨時刪除）。匯出的日誌放在你選的位置，儲存對話框打不開時放進 `export\`。鍵盤按鍵本身寫在各模組自己的設定檔裡。
+        **個人檔案**（本機，`BepInEx\config\ModConfigEnhance\` 下）：`groups\` 資料夾（每個分組一個檔案）、`overview.json`（摺疊的分組、隱藏已停用）、`hotkeys.json`（忽略的重複提示、收起的模組）、`gamepad-combos.json`（手把組合鍵）、`smart-grouping-offered`（智慧分組選過「不用了」）以及 `cache\` 資料夾（日誌視窗的收藏和最近 3 次啟動的日誌副本，可隨時刪除）。匯出的日誌放在你選的位置，儲存對話框打不開時放進 `export\`。鍵盤按鍵本身寫在各模組自己的設定檔裡。
 
         ## 演示
 
@@ -640,7 +643,7 @@ internal static class LanguageReadme
 
         ## 依賴
 
-        - **必須**：BepInEx 5、PEAKLib.Core、PEAKLib.UI、ModConfig 1.8.2
+        - **必須**：BepInEx 5、PEAKLib.Core、PEAKLib.UI、ModConfig
         - **不再需要**：XUnity AutoTranslator——翻譯已由本模組自己完成，不再讀取或改動 XUnity 的任何東西。仍裝著它的話見下方說明。
         - **可選**：TimeTheme（只讀取它的晝夜狀態，供「夜裡自動紫色」主題使用）
         - **不要與 In-Game Mod Manager（遊戲內模組管理器）同時安裝**：它已經包含本模組的全部功能。兩者同時安裝時，**本模組整個不載入**，只在 BepInEx 日誌裡留一條警告；請刪掉其中一個。

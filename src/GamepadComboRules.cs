@@ -31,6 +31,14 @@ internal static class GamepadComboRules
         return list.Where(h => Buttons.Contains(h) && h != button).Distinct().ToList();
     }
 
+    /// <summary>1.1.1：整合包带的预设是否生效：玩家没清掉它、这个快捷键还没有组合、这组键也没被别的快捷键占用。</summary>
+    internal static bool PackPresetApplies(string id, string setKey, IEnumerable<(string Id, string SetKey)> existing, ICollection<string> cleared)
+    {
+        if (cleared.Contains(id)) return false;
+        foreach (var item in existing) if (item.Id == id || item.SetKey == setKey) return false;
+        return true;
+    }
+
     /// <summary>整理后的一组是否可用：有 id、最后一个键认识、总键数不超过 <see cref="MaxButtons"/>。</summary>
     internal static bool IsUsable(string? id, string? button, int heldCount) =>
         !string.IsNullOrEmpty(id) && button != null && Buttons.Contains(button) && heldCount + 1 <= MaxButtons;

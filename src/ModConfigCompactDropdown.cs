@@ -66,6 +66,9 @@ internal static class ModConfigCompactDropdown
     {
         var owner = __instance.GetComponent<ModConfigDropdownHost>();
         if (owner == null || !owner.IsOpen) return true;
+        // The input module and the page can both handle the same cancel press.
+        GamepadSupport.SwallowBackUntil = Time.frameCount + 1;
+        BackGuard.Reset();
         owner.Close();
         __result = (__instance, GamepadSupport.NoopTransistion.Shared);
         return false;

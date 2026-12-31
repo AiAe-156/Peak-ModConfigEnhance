@@ -1,14 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
-    <Compile Remove="备份\**\*.cs;验证\**\*.cs" />
+    <Compile Remove="备份\**\*.cs;验证\**\*.cs;examples\**\*.cs" />
   </ItemGroup>
   <PropertyGroup>
     <AssemblyName>ModConfigEnhance</AssemblyName>
     <RootNamespace>ModConfigEnhance</RootNamespace>
-    <GenerateAssemblyInfo>False</GenerateAssemblyInfo>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <TargetFramework>netstandard2.1</TargetFramework>
     <Nullable>enable</Nullable>
-    <Version>1.1.0</Version>
+    <Version>1.1.3</Version>
   </PropertyGroup>
 
   <PropertyGroup>
@@ -18,8 +18,10 @@
     <ManagedDir>$(GameDir)PEAK_Data\Managed\</ManagedDir>
     <BepInExCoreDir>$(GameDir)BepInEx\core\</BepInExCoreDir>
     <PluginsDir>$(GameDir)BepInEx\plugins\</PluginsDir>
-    <!-- 输出目录：独立文件夹，便于随时整包移除。2026-11-14 改到现装位置（plugins 顶层的 ModConfigEnhance_1.0.4） -->
-    <DeployDir>$(PluginsDir)ModConfigEnhance_1.0.4\</DeployDir>
+    <!-- 输出目录：独立文件夹，便于随时整包移除。2026-11-24 用户指定改到现装位置（1基础模组 下的 ModConfigEnhance_1.1.0）；
+         2026-11-25 用户把现装改名为 ModConfigEnhance_1.1.1（只装 MCE、不装 IGMM，MCE 启用），跟着改 -->
+    <!-- 2026-11-27 开 1.1.2.a：现装文件夹已是 ModConfigEnhance_1.1.2，跟着改 -->
+    <DeployDir>$(PluginsDir)1基础模组\ModConfigEnhance_1.1.2\</DeployDir>
   </PropertyGroup>
 
   <ItemGroup>
@@ -39,15 +41,15 @@
          ModConfig 是硬依赖（BepInDependency），XUnity / TimeTheme 全反射、不引用 DLL。
          引用三层兜底：$(PluginsDir) 现用整合包扁平布局 → BepInEx3 扁平布局 → BepInEx 分区布局。 -->
     <Reference Include="PEAKLib.Core">
-      <HintPath>$(PluginsDir)依赖模组\[依赖]PEAKLib核心-PEAKLib_Core\plugins\com.github.PEAKModding.PEAKLib.Core.dll</HintPath>
+      <HintPath>$(PluginsDir)0依赖模组\[依赖]PEAKLib核心-PEAKLib_Core\plugins\com.github.PEAKModding.PEAKLib.Core.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="PEAKLib.UI">
-      <HintPath>$(PluginsDir)依赖模组\[依赖]PEAKLib界面-PEAKLib_UI\com.github.PEAKModding.PEAKLib.UI.dll</HintPath>
+      <HintPath>$(PluginsDir)0依赖模组\[依赖]PEAKLib界面-PEAKLib_UI\com.github.PEAKModding.PEAKLib.UI.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="PEAKLib.ModConfig" Publicize="true">
-      <HintPath>$(PluginsDir)0基础模组\[功能]游戏内更改mod配置-ModConfig-1.8.2\com.github.PEAKModding.PEAKLib.ModConfig.dll</HintPath>
+      <HintPath>$(PluginsDir)1基础模组\[功能]游戏内更改mod配置-ModConfig-1.8.2\com.github.PEAKModding.PEAKLib.ModConfig.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="0Harmony">

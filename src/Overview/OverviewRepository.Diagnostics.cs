@@ -38,7 +38,8 @@ internal sealed partial class OverviewRepository
             ["bepInExVersion"] = typeof(BaseUnityPlugin).Assembly.GetName().Version?.ToString(),
             ["mceVersion"] = Plugin.DisplayVersion,
             ["mods"] = new JArray(mods.Select(m => new JObject { ["name"] = m.RawName, ["guid"] = m.Guid, ["version"] = m.PluginVersion,
-                ["installed"] = File.Exists(m.Location), ["loaded"] = Chainloader.PluginInfos.TryGetValue(m.Guid, out var loaded) && loaded.Instance != null,
+                ["installed"] = File.Exists(m.Location), ["loaded"] = Chainloader.PluginInfos.TryGetValue(m.Guid, out var loaded)
+                    && PluginCopyMatch.IsLoadedCopy(loaded.Instance != null, loaded.Location, m.Location), // 1.1.1.a：重复副本只有被加载的那份算 loaded
                 ["enabledNextStart"] = File.Exists(m.Location) && (m.ResourcePack ? Path.GetFileName(m.Location).Equals("manifest.json", StringComparison.OrdinalIgnoreCase)
                     : m.Location.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)),
                 ["path"] = Relative(m.Location) })),

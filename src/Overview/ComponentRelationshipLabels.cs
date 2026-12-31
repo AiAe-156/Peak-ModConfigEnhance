@@ -103,7 +103,7 @@ internal sealed class ComponentRelationshipLabels
     internal string Name(string id)
     {
         var mod = Mod(id); if (mod != null) return OverviewLanguageBridge.GetDisplayName(mod);
-        var component = Component(id); if (component != null) return component.Name;
+        var component = Component(id); if (component != null) return OverviewLanguageBridge.ComponentName(component.Key,component.Name);
         var metadata=SharedRelationshipSnapshot.Metadata(_graph,id);if(metadata!=null)return metadata.Name;
         if (id.StartsWith("file:", StringComparison.OrdinalIgnoreCase) || id.StartsWith("shared:", StringComparison.OrdinalIgnoreCase))
             return Path.GetFileName(id.Substring(id.IndexOf(':') + 1).Replace('/', Path.DirectorySeparatorChar));

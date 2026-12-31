@@ -32,7 +32,8 @@ internal static class GamepadCombos
     /// <summary>一组最多几个键（含最后一个）。</summary>
     internal const int MaxButtons = GamepadComboRules.MaxButtons;
 
-    private sealed class Store { public List<Item>? items; }
+    /// <summary><see cref="cleared"/>（1.1.1）：玩家清掉的整合包预设的 id，免得下次启动又从整合包文件里读回来。</summary>
+    private sealed class Store { public List<Item>? items; [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public List<string>? cleared; }
 
     /// <summary>One combo: <see cref="held"/> held + <see cref="button"/> pressed presses whatever key the mod's setting
     /// currently holds (resolved live, so re-recording the keyboard key keeps the combo working).</summary>
@@ -46,12 +47,17 @@ internal static class GamepadCombos
         [JsonIgnore] internal string SetKey => GamepadComboRules.SetKey(held, button);
         [JsonIgnore] internal ConfigEntryBase? Entry; [JsonIgnore] internal bool Resolved;
         [JsonIgnore] internal List<KeyCode>? Keys; [JsonIgnore] internal object? KeysFor;
+        /// <summary>1.1.1：来自整合包的预设文件，不写进玩家自己的 gamepad-combos.json。</summary>
+        [JsonIgnore] internal bool FromPack;
     }
 
     private static List<Item> _items = new();
     private static HashSet<string> _heldButtons = new(StringComparer.Ordinal);
     private static bool _loaded;
     private static string FilePath => Path.Combine(Loc.RootDirectory, "gamepad-combos.json");
+    /// <summary>1.1.1：整合包带的预设 <c>gamepad-combos.pack-*.json</c>（格式同个人文件）。只读；玩家自己录的同一快捷键 / 同一组键优先。</summary>
+    private const string PackFilePattern = "gamepad-combos.pack-*.json";
+    private static HashSet<string> _cleared = new(StringComparer.Ordinal), _packIds = new(StringComparer.Ordinal);
 
     internal static IReadOnlyList<Item> Items { get { Load(); return _items; } }
     internal static Item? For(string id) { Load(); return _items.FirstOrDefault(i => i.id == id); }
@@ -61,17 +67,13 @@ internal static class GamepadCombos
         if (_loaded) return; _loaded = true;
         try
         {
-            if (File.Exists(FilePath)) _items = JsonConvert.DeserializeObject<Store>(File.ReadAllText(FilePath))?.items ?? new();
-            foreach (var item in _items)
+            if (File.Exists(FilePath))
             {
-                if (item == null) continue;
-                item.held = GamepadComboRules.NormalizeHeld(item.held, item.modifier, item.button);
-                item.modifier = null;
+                var store = JsonConvert.DeserializeObject<Store>(File.ReadAllText(FilePath));
+                _items = store?.items ?? new();
+                _cleared = new HashSet<string>((store?.cleared ?? new()).Where(c => !string.IsNullOrEmpty(c)), StringComparer.Ordinal);
             }
-
-            // 第 5 章（二次审查）：手改坏的条目（缺 guid / section / key）丢弃，免得 Resolve 每帧抛异常让所有组合失效。
-            _items.RemoveAll(i => i == null || string.IsNullOrEmpty(i.guid) || i.section == null || i.key == null
-                || !GamepadComboRules.IsUsable(i.id, i.button, i.held.Count));
+            Clean(_items);
             Dedupe();
         }
         catch (Exception error)
@@ -81,7 +83,47 @@ internal static class GamepadCombos
             // 第 5 章：读坏的文件先留一份 .bad（只动本模组自己的个人文件），免得下次保存把玩家的原文件覆盖掉。
             try { if (File.Exists(FilePath)) File.Copy(FilePath, FilePath + ".bad", true); } catch { }
         }
+        LoadPackPresets();
         Reindex();
+    }
+
+    /// <summary>第 5 章（二次审查）：手改坏的条目（缺 guid / section / key）丢弃，免得 Resolve 每帧抛异常让所有组合失效。</summary>
+    private static void Clean(List<Item> items)
+    {
+        foreach (var item in items)
+        {
+            if (item == null) continue;
+            item.held = GamepadComboRules.NormalizeHeld(item.held, item.modifier, item.button);
+            item.modifier = null;
+        }
+        items.RemoveAll(i => i == null || string.IsNullOrEmpty(i.guid) || i.section == null || i.key == null
+            || !GamepadComboRules.IsUsable(i.id, i.button, i.held.Count));
+    }
+
+    /// <summary>1.1.1：整合包预设排在玩家自己的后面，只补玩家没有的：同一快捷键已有组合、同一组键已被占用、或玩家清掉过的都不加。
+    /// 读坏的整合包文件只记一行日志，不影响玩家自己的组合。</summary>
+    private static void LoadPackPresets()
+    {
+        _packIds = new HashSet<string>(StringComparer.Ordinal);
+        string[] files;
+        try { files = Directory.Exists(Loc.RootDirectory) ? Directory.GetFiles(Loc.RootDirectory, PackFilePattern) : Array.Empty<string>(); }
+        catch (Exception error) { Plugin.Log.LogWarning("[手柄组合] 整合包预设列举失败：" + error.Message); return; }
+        foreach (string file in files.OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var presets = JsonConvert.DeserializeObject<Store>(File.ReadAllText(file))?.items ?? new();
+                Clean(presets);
+                foreach (var preset in presets)
+                {
+                    _packIds.Add(preset.id);
+                    if (!GamepadComboRules.PackPresetApplies(preset.id, preset.SetKey, _items.Select(i => (i.id, i.SetKey)), _cleared)) continue;
+                    preset.FromPack = true;
+                    _items.Add(preset);
+                }
+            }
+            catch (Exception error) { Plugin.Log.LogWarning("[手柄组合] 整合包预设读取失败（" + Path.GetFileName(file) + "）：" + error.Message); }
+        }
     }
 
     private static void Dedupe()
@@ -101,7 +143,7 @@ internal static class GamepadCombos
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
             string temp = FilePath + ".tmp";
-            File.WriteAllText(temp, JsonConvert.SerializeObject(new Store { items = _items }, Formatting.Indented));
+            File.WriteAllText(temp, JsonConvert.SerializeObject(new Store { items = _items.Where(i => !i.FromPack).ToList(), cleared = _cleared.Count > 0 ? _cleared.OrderBy(c => c, StringComparer.Ordinal).ToList() : null }, Formatting.Indented));
             if (File.Exists(FilePath)) File.Replace(temp, FilePath, null); else File.Move(temp, FilePath);
             LastSaveFailed = false;
         }
@@ -117,10 +159,18 @@ internal static class GamepadCombos
         string? moved = _items.FirstOrDefault(i => i.SetKey == item.SetKey && i.id != id)?.id;
         _items.RemoveAll(i => i.id == id || i.SetKey == item.SetKey);
         _items.Add(item);
+        _cleared.Remove(id);
         Save(); return moved;
     }
 
-    internal static void Clear(string id) { Load(); if (_items.RemoveAll(i => i.id == id) > 0) Save(); }
+    internal static void Clear(string id)
+    {
+        Load();
+        bool removed = _items.RemoveAll(i => i.id == id) > 0;
+        // 整合包给这个快捷键带了预设：记下「玩家清掉了」，否则下次启动预设又回来。
+        bool recorded = _packIds.Contains(id) && _cleared.Add(id);
+        if (removed || recorded) Save();
+    }
 
     /// <summary>Keyboard / mouse keys the setting currently holds (modifiers first, main key last); empty when
     /// unbound or not a keyboard binding.</summary>

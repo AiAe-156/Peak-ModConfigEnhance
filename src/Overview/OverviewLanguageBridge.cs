@@ -28,7 +28,7 @@ internal static class OverviewLanguageBridge
         // 1.1.0（MCE）：IGMM「显示原文」时这里直接返回插件原名 raw；MCE 改由 GetName 返回 ModConfig 行名（FixNaming 后），
         // 与设置页侧栏（Loc.TranslateModName）和快捷键页改用扫描结果前一致。IGMM 这里还先看别名 Rule.alias（整合包作者功能），MCE 不要。
         string settingName = string.IsNullOrEmpty(mod.SettingDisplayName) ? Plugin.FixNaming(raw) : mod.SettingDisplayName;
-        return GetName(raw, settingName);
+        return GetName(raw, settingName, mod.Guid);
     }
     internal static string DisplayNameWithOriginal(OverviewMod mod)
     {
@@ -36,8 +36,11 @@ internal static class OverviewLanguageBridge
         string Safe(string text) => text.Replace("<", "＜").Replace(">", "＞");
         return Safe(primary) + (ModNameLayout.Equivalent(primary, original) ? "" : " <size=70%><color=#777E78>（" + Safe(original) + "）</color></size>");
     }
-    internal static string GetName(string rawName, string settingName)
+    internal static string GetName(string rawName, string settingName,string guid="")
     {
+        string specific=Loc.Specific(guid,settingName);
+        if (specific.Length==0) specific=Loc.Specific(guid,rawName);
+        if (specific.Length!=0) return specific;
         if (Loc.ShowingOriginal) return settingName;
         var entries = Loc.SelectedLanguageGroup?.Entries;
         if (entries != null)
@@ -52,6 +55,8 @@ internal static class OverviewLanguageBridge
     private static string DescriptionKey(string guid) => "ModConfigEnhance.Description." + guid;
     internal static string GetDescription(string guid, string original)
     {
+        string specific=Loc.Specific(guid,original);
+        if (specific.Length!=0) return specific;
         if (!string.IsNullOrWhiteSpace(original)) return Translate(original);
         string key = DescriptionKey(guid);
         if (!string.IsNullOrWhiteSpace(guid) && !Loc.ShowingOriginal && Loc.SelectedLanguageGroup?.Entries.TryGetValue(key, out string? value) == true && !string.IsNullOrEmpty(value) && value != key) return value;
@@ -60,7 +65,7 @@ internal static class OverviewLanguageBridge
     internal static string GetSettingName(string settingName)
     {
         foreach (var plugin in BepInEx.Bootstrap.Chainloader.PluginInfos.Values)
-            if (Plugin.FixNaming(plugin.Metadata.Name) == settingName) return GetName(plugin.Metadata.Name, settingName);
+            if (Plugin.FixNaming(plugin.Metadata.Name) == settingName) return GetName(plugin.Metadata.Name, settingName,plugin.Metadata.GUID);
         return Translate(settingName);
     }
     internal static string Translate(string original) => Loc.TranslateExternal(original);
@@ -68,17 +73,19 @@ internal static class OverviewLanguageBridge
     {
         string raw = string.IsNullOrEmpty(mod.RawName) ? mod.Name : mod.RawName;
         string settingName = string.IsNullOrEmpty(mod.SettingDisplayName) ? Plugin.FixNaming(raw) : mod.SettingDisplayName;
-        return Loc.WriteExternalTranslations(new[] { raw, settingName }, value, out error);
+        return Loc.WriteExternalTranslations(new System.Collections.Generic.List<string>(Loc.NameKeys(mod.Guid,raw,settingName)), value, out error);
     }
-    internal static bool SetDescription(OverviewMod mod, string value, out string error)
+    internal static string DescriptionEditKey(OverviewMod mod)
     {
-        string raw = string.IsNullOrEmpty(mod.RawDescription) ? mod.Description : mod.RawDescription;
-        if (string.IsNullOrWhiteSpace(raw))
-        {
-            if (string.IsNullOrWhiteSpace(mod.Guid)) { error = Loc.T("The mod identity is unavailable.", "无法确认该模组身份。", "無法確認該模組身分。"); return false; }
-            return Loc.WriteExternalTranslations(new[] { DescriptionKey(mod.Guid) }, value, out error);
-        }
-        return Loc.WriteExternalTranslations(new[] { raw }, value, out error);
+        string raw=string.IsNullOrEmpty(mod.RawDescription)?mod.Description:mod.RawDescription;
+        return string.IsNullOrWhiteSpace(raw)?DescriptionKey(mod.Guid):Loc.ScopedKey(mod.Guid,raw);
+    }
+    internal static bool SetDescription(OverviewMod mod,string value,out string error) =>
+        Loc.WriteExternalTranslations(new[]{DescriptionEditKey(mod)},value,out error);
+    internal static string ComponentName(string key,string name)
+    {
+        string specific=Loc.Specific("component:"+key,name);
+        return specific.Length>0?specific:Loc.TranslateExternal(name);
     }
 }
 

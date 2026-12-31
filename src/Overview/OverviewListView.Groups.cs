@@ -35,21 +35,24 @@ internal sealed partial class OverviewListView
     private static float HeaderFont(int depth) => depth <= 1 ? 20 : depth == 2 ? 18 : 17;
 
     /// <summary>The colour rails drawn at the left of a header or member row: one per level, ancestors first.
-    /// Returns the x after the last rail.</summary>
-    private float DrawRails(RectTransform row, string groupId, float height)
+    /// Returns the x after the last rail.
+    /// 1.1.2.a（同步 IGMM 2026-11-22，用户实测：子分组竖线不连）：几何统一走 <see cref="GroupRowGeometry.Rails"/>——成员行各级满高并向上补满行间空隙，
+    /// 标题行祖先满高、本级保持变短底端对齐的标记；父、子分组的竖线因此一路连到子分组最后一个模组。</summary>
+    private float DrawRails(RectTransform row, string groupId, float height, bool header, float gapAbove)
     {
         var chain = Groups.Chain(groupId);
-        if (chain.Count == 0) { var none = OverviewUi.Rail("GroupRail", row, GroupColor(groupId)); OverviewUi.Place(none, 0, 0, RailWidth, height); return RailWidth; }
+        if (chain.Count == 0) { float up = header ? 0 : Mathf.Max(0, gapAbove); var none = OverviewUi.Rail("GroupRail", row, GroupColor(groupId)); OverviewUi.Place(none, 0, -up, RailWidth, height + up); return RailWidth; }
         float x = 0;
-        // Each deeper level is thinner and shorter, bottom-aligned (GroupRailShape).
-        for (int level = 0; level < chain.Count; level++)
+        foreach (var shape in GroupRowGeometry.Rails(chain.Count, header, height, gapAbove, 0, RailWidth, GroupIndent))
         {
-            float width = GroupRailShape.Width(RailWidth, level); var (y, h) = GroupRailShape.Vertical(0, height, level);
-            var rail = OverviewUi.Rail("GroupRail", row, GroupColor(chain[level].id)); OverviewUi.Place(rail, x, y, width, h);
-            x += width + RailGap;
+            var rail = OverviewUi.Rail("GroupRail", row, GroupColor(chain[shape.Level].id)); OverviewUi.Place(rail, shape.X, shape.Y, shape.Width, shape.Height);
+            x = shape.X + shape.Width;
         }
-        return x - RailGap;
+        return x;
     }
+
+    /// <summary>成员行内容（勾选框、序号、名称起点）按分组层级右移的距离（与标题的缩进同一步长）。</summary>
+    private float MemberIndent(string groupId) => Groups.Contains(groupId) ? GroupRowGeometry.MemberIndent(Groups.Depth(groupId), GroupIndent) : 0;
 
     /// <summary>Every group the list should show a header for, in tree order: groups with visible members, their
     /// ancestors (so a subtree is never orphaned), and in author mode the empty ones too.</summary>

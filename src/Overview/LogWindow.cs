@@ -19,7 +19,7 @@ namespace ModConfigEnhance.Overview;
 /// 用本文件里的 LogHeaderClick 代替。收藏存 <c>Loc.RuntimeDirectory/log-favorites.json</c>，
 /// 对话框不可用时导出到 <c>config/ModConfigEnhance/export/</c>。
 /// </summary>
-internal sealed class LogWindow : MonoBehaviour
+internal sealed partial class LogWindow : MonoBehaviour
 {
     private OverviewRepository _repo = null!;
     private IReadOnlyList<OverviewMod> _installedMods = Array.Empty<OverviewMod>();
@@ -79,6 +79,9 @@ internal sealed class LogWindow : MonoBehaviour
     private string? _exportFallbackNote;
     private bool _pendingRefilter;
     private bool _paused, _follow = true, _selecting, _includeMetadata = true, _loadEarlier;
+    // 1.1.2.a（同步 IGMM 2026-11-24，用户：「日志打开后不是显示在最新的日志位置而是始终在顶部」）：打开或换来源后，内容一到先落到最新一行，
+    // 与「跟随」开关无关（手柄方案下跟随默认关，原先就停在顶部）。
+    private int _jumpLatest;
     private int _scope = 2, _generation, _readGeneration;
     // 1.1.0.a（实测修正）：等级改多选，下标对应 LevelValues；同「模组」筛选一样只在本窗口内有效、不存档。
     private readonly bool[] _levelOn = { true, true, true, true, true, true };
@@ -98,6 +101,7 @@ internal sealed class LogWindow : MonoBehaviour
     {
         var panel = OverviewUi.CreateModalPanel("MCE_LogWindow", 1580, 980); if (panel == null) return;
         var view = panel.gameObject.AddComponent<LogWindow>(); view._repo = repo; view._installedMods = installedMods.ToArray(); view._panel = panel; view.Build();
+        Current = view; // 1.1.1.a：双击 ` 开关日志窗口（LogHotkey）据此判断窗口是否开着
         // 1.1.4 (gamepad review): B closes the error details / option panel first, the window only when none is open.
         OverviewUi.SetModalCloseHandler(() => { if (view == null || !view.CloseTopLayer()) { if (BackGuard.Allow()) OverviewUi.CloseModal(); } });
         GamepadSupport.MarkSelectable(view._search.gameObject, null, null);
@@ -120,7 +124,7 @@ internal sealed class LogWindow : MonoBehaviour
         float historyX = w - 22 - historyWidth, modX = historyX - rowGap - modWidth, levelX = modX - rowGap - levelWidth;
         _search = OverviewUi.Input(_panel, ""); OverviewUi.Place((RectTransform)_search.transform, 22, 100, Math.Max(150, levelX - rowGap - 22), 34);
         var placeholder = OverviewUi.Text(_search.textViewport, Loc.T("Search messages or mods...", "搜索日志正文、模组名……", "搜尋日誌正文、模組名稱……"), 15); OverviewUi.Fill(placeholder.rectTransform); placeholder.color = OverviewUi.Muted; _search.placeholder = placeholder;
-        _search.textComponent.fontSize = 17; _search.onValueChanged.AddListener(_ => Refilter());
+        _search.textComponent.fontSize = 17; SearchDebounce.Attach(_search, _ => Refilter());
         // 1.1.0.a（实测修正）：多选后按钮加宽到 200，放得下两个等级名。
         _levelButton = Btn("日志等级：全部", PickLevel, levelX, 100, levelWidth, UiActionRole.Edit);
         _levelButton.gameObject.AddComponent<LogLevelWheel>().Changed=direction=>{SetSoloLevel(LogViewRules.CycleLevel(SoloLevel(),direction,LevelValues.Length+1));Refilter();};
@@ -129,7 +133,7 @@ internal sealed class LogWindow : MonoBehaviour
         _historyButton = Btn(HistoryCaption(), PickHistory, historyX, 100, historyWidth, UiActionRole.Guide);
         _pauseButton = Btn(T("Pause", "暂停刷新", "暫停重新整理"), () => { _paused = !_paused; }, 22, h - 48, 104, UiActionRole.Edit);
         _followButton = Btn(T("Follow", "跟随最新", "跟隨最新"), () => { _follow = !_follow; if (_follow) ScrollTo(0); }, 144, h - 48, 104, UiActionRole.Commit);
-        Btn("跳到顶部", () => { _follow = false; ScrollTo(1); }, 266, h - 48, 104, UiActionRole.Overview);
+        Btn("跳到顶部", () => { _follow = false; _jumpLatest = 0; ScrollTo(1); }, 266, h - 48, 104, UiActionRole.Overview);
         Btn("跳到底部", () => { _follow = true; _hasSelection = false; ScrollTo(0); }, 388, h - 48, 104, UiActionRole.Overview);
         if (GamepadSupport.IsGamepad) _follow = false; // 1.1.5 (user: "why does it jump to the bottom"): follow only when asked
         _consoleButton=Btn(T("Console: off","控制台：关闭","控制台：關閉"),()=>{try{BepInExConsoleControl.Toggle();}catch(Exception e){_error=e.Message;}},938,h-48,120,UiActionRole.Overview);
@@ -144,7 +148,7 @@ internal sealed class LogWindow : MonoBehaviour
         _scroll.inertia = false;
         var reader = _viewport.gameObject.AddComponent<LogReadingSurface>();
         reader.Scroll = _scroll; reader.targetGraphic = _viewport.GetComponent<Image>(); reader.transition = Selectable.Transition.None;
-        reader.TryMovePage = amount => { _follow = false; float before = _scroll.verticalNormalizedPosition;
+        reader.TryMovePage = amount => { _follow = false; _jumpLatest = 0; float before = _scroll.verticalNormalizedPosition;
             float range = Mathf.Max(0, _content.rect.height - _viewport.rect.height);
             if (range < 1) return false;
             _scroll.StopMovement(); _scroll.verticalNormalizedPosition = Mathf.Clamp01(before - amount / range);
@@ -184,17 +188,35 @@ internal sealed class LogWindow : MonoBehaviour
     private Button Btn(string caption, Action action, float x, float y, float width, UiActionRole role = UiActionRole.Neutral)
     { var b = OverviewUi.Button(_panel, DiagnosticUiLanguage.Text(caption), action, width, 32, role); OverviewUi.Place((RectTransform)b.transform, x, y, width, 32); return b; }
     private void Tab(string name, string id, float x) => _tabs[id] = Btn(name, () => { Switch(id); if (id == "custom") PickSource(); }, x, 56, 128, UiActionRole.Overview);
-    private void Switch(string tab)
+    private string? _customId;
+    private void Switch(string tab, string? requestedId = null)
     {
         if (_options != null) { Destroy(_options.gameObject); _options = null; }
-        _generation++; _paused = false; _hasSelection = false; _tab = tab; _records = Array.Empty<MceLogRecord>(); _error = ""; _readError = ""; _pendingRefilter = false; _path = ""; _custom = null; _recordStamp = ""; _repeatIndex.Clear(); _wrapped.Clear(); _lastSequence = 0; _addedTotal = 0; _batchAdded = 0; _rate = 0; _repeat = 0; _repeatText = ""; _liveEpoch = ""; _modFilter = "";
+        _generation++; _paused = false; _hasSelection = false; _jumpLatest = 3; _tab = tab; _records = Array.Empty<MceLogRecord>(); _error = ""; _readError = ""; _pendingRefilter = false; _path = ""; _custom = null; _recordStamp = ""; _repeatIndex.Clear(); _wrapped.Clear(); _lastSequence = 0; _addedTotal = 0; _batchAdded = 0; _rate = 0; _repeat = 0; _repeatText = ""; _liveEpoch = ""; _modFilter = "";
         // A reader belongs to one background job. Dispose after that job completes.
-        var old = _reader; _reader = null; if (_read == null) old?.Dispose(); else _ = _read.ContinueWith(_ => old?.Dispose());
+        if (_selecting) EndSelection();
+        if (_errorDetails != null) { Destroy(_errorDetails.gameObject); _errorDetails = null; }
+        var old = _reader;
+        var pending = _read;
+        _reader = null;
+        _read = null;
+        if (pending == null) old?.Dispose();
+        else _ = pending.ContinueWith(completed =>
+        {
+            _ = completed.Exception; // Observe any failure after switching away.
+            old?.Dispose();
+        });
         if (tab == "custom") _history = 0;
         if (tab != "custom" && _history > 0) _path = HistoryPath(tab == "game");
         else if (tab == "bep") _path = Path.Combine(BepInEx.Paths.BepInExRootPath, "LogOutput.log");
         else if (tab == "game") _path = GamePaths().FirstOrDefault(File.Exists) ?? GamePaths().First();
-        if (tab == "custom") { _custom = OrderCustomSources(MceLogApi.List()).FirstOrDefault(); _path = _custom?.File ?? ""; }
+        _customId = requestedId;
+        if (tab == "custom")
+        {
+            _custom = requestedId == null ? OrderCustomSources(MceLogApi.List()).FirstOrDefault() : MceLogApi.Resolve(requestedId);
+            _customId ??= _custom?.Id;
+            _path = _custom?.File ?? "";
+        }
         if (_path.Length > 0) _reader = new LogFileReader(_path);
         _nextRead = 0; Refilter();
     }
@@ -421,18 +443,23 @@ internal sealed class LogWindow : MonoBehaviour
     {
         var sources = OrderCustomSources(MceLogApi.List());
         ShowChoices("自定义日志来源", sources.Select(source => ((source.Id.EndsWith("/" + Diagnostics.ManagerLog.SourceId, StringComparison.Ordinal) ? "★ " : "") + source.Name, (Action)(() => {
-            Switch("custom"); var old = _reader; _reader = null;
-            if (_read == null) old?.Dispose(); else _ = _read.ContinueWith(_ => old?.Dispose());
-            _generation++; _custom = source; _path = source.File; _reader = _path.Length == 0 ? null : new LogFileReader(_path); _recordStamp = "";
+            Switch("custom", source.Id);
         }))).ToArray());
     }
     private void StartRead(bool earlier = false)
     {
         _readGeneration = _generation; _loadEarlier = earlier; var reader = _reader; var source = _custom;
-        _read = Task.Run(() => reader != null ? reader.Read(earlier) : source != null ? MceLogApi.Read(source) : Array.Empty<MceLogRecord>());
+        _read = Task.Run(() =>
+        {
+            if (source != null && !MceLogApi.IsCurrent(source)) return Array.Empty<MceLogRecord>();
+            if (reader != null) return reader.Read(earlier);
+            return source != null ? MceLogApi.Read(source) : Array.Empty<MceLogRecord>();
+        });
     }
     private void Update()
     {
+        if (_tab == "custom" && _customId != null && !ReferenceEquals(_custom, MceLogApi.Resolve(_customId)))
+            Switch("custom", _customId);
         if (_read?.IsCompleted == true)
         {
             if (_readGeneration == _generation && (!_paused || _loadEarlier))
@@ -443,14 +470,27 @@ internal sealed class LogWindow : MonoBehaviour
                     string stamp = LogRepeatIndex.SnapshotStamp(records);
                     TrackActivity(records);
                     // Untimed file entries remain unknown. Runtime channel owns original emission times.
-                    _repeatIndex.Update(records);
-                    if (stamp != _recordStamp) { _recordStamp = stamp; _records = records; if (!_selecting && !_hasSelection) Refilter(); else _pendingRefilter = true; }
+                    if (stamp != _recordStamp)
+                    {
+                        _repeatIndex.Update(records);
+                        _recordStamp = stamp;
+                        _records = records;
+                        if (!_selecting && !_hasSelection) Refilter(); else _pendingRefilter = true;
+                    }
                 }
             }
             _read = null;
         }
         if (_pendingRefilter && !_selecting && !_hasSelection) { _pendingRefilter = false; Refilter(); }
-        if (_export?.IsCompleted == true) { _exportSucceeded = !_export.IsFaulted; _error = _export.IsFaulted ? "导出失败：" + _export.Exception!.GetBaseException().Message : (_exportFallbackNote != null ? "导出完成（固定位置）：" : "导出完成：") + _exportDestination; _export = null; }
+        if (_export?.IsCompleted == true)
+        {
+            _exportSucceeded = !_export.IsFaulted;
+            string? failure = _export.IsFaulted ? _export.Exception!.GetBaseException().Message : null;
+            _error = failure != null ? "导出失败：" + failure : (_exportFallbackNote != null ? "导出完成（固定位置）：" : "导出完成：") + _exportDestination;
+            _export = null;
+            ExportFinished(failure); // 1.1.1.a：导出面板还开着时切到「完成 / 失败」页（LogWindow.Export.cs）
+        }
+        TickExportPanel();
         _consoleButton.GetComponentInChildren<TextMeshProUGUI>().text=BepInExConsoleControl.Active?T("Console: on","控制台：开启","控制台：開啟"):T("Console: off","控制台：关闭","控制台：關閉");
         bool foldersChanged = _exportFolderButton.interactable != _exportSucceeded || _logFolderButton.interactable != (_path.Length > 0) || _historyButton.interactable != (_tab != "custom");
         _exportFolderButton.interactable = _exportSucceeded; _logFolderButton.interactable = _path.Length > 0; _historyButton.interactable = _tab != "custom";
@@ -461,10 +501,11 @@ internal sealed class LogWindow : MonoBehaviour
         UiActionStyle.Set(_followButton, _follow ? UiActionRole.Commit : UiActionRole.Neutral);
         _pauseButton.GetComponentInChildren<TextMeshProUGUI>().text = _paused ? "继续刷新" : "暂停刷新";
         _followButton.GetComponentInChildren<TextMeshProUGUI>().text = _follow ? "跟随：开" : "跟随：关";
-        for (int i = 0; i < _exportChoices.Count; i++) if (_exportChoices[i] != null) UiActionStyle.Set(_exportChoices[i], i == _scope ? UiActionRole.Commit : UiActionRole.Neutral);
         if (!_paused && !_selecting && !_hasSelection && _read == null && Time.unscaledTime >= _nextRead) { _nextRead = Time.unscaledTime + .6f; StartRead(); }
         // 1.1.4 (gamepad review): the right stick scrolled, then follow pulled the view straight back to the newest line.
         if (_follow && !_selecting && !_hasSelection) ScrollTo(0);
+        else if (_jumpLatest > 0 && _lines.Count > 0 && !_selecting && !_hasSelection) ScrollTo(0);
+        if (_jumpLatest > 0 && _lines.Count > 0) _jumpLatest--;
         WireLayer(_errorDetails); WireLayer(_options);
         _activity.gameObject.SetActive(false);
         _activity.text = "新增 " + _addedTotal + " 条 · " + _rate.ToString("0.0") + " 条/秒" + (_repeat > 1 ? " · 连续重复 ×" + _repeat : "");
@@ -500,7 +541,7 @@ internal sealed class LogWindow : MonoBehaviour
             if (!LevelShown(record.Level)) continue;
             string mod = ModName(record);
             if (_modFilter.Length > 0 && FavoriteKey(record) != _modFilter) continue;
-            string plain = entry.Count > 1 ? entry.CopyText : LogParser.Plain(record); if (query.Length > 0 && plain.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0) continue;
+            string plain = entry.Count > 1 ? entry.CopyText : LogParser.Plain(record); if (query.Length > 0 && !OverviewSearchText.MatchesText(query, plain)) continue;
             string key = LogRepeatIndex.Key(record);
             if (repeated.TryGetValue(key, out var group))
             {
@@ -519,7 +560,7 @@ internal sealed class LogWindow : MonoBehaviour
         {
             string mod = ModName(group.Latest), plain = group.CopyText;
             if(_favoritesOnly && !_favoriteSources.Contains(FavoriteKey(group.Latest)))continue;
-            if (!LevelShown(group.Latest.Level) || _modFilter.Length > 0 && FavoriteKey(group.Latest) != _modFilter || query.Length > 0 && plain.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0) continue;
+            if (!LevelShown(group.Latest.Level) || _modFilter.Length > 0 && FavoriteKey(group.Latest) != _modFilter || query.Length > 0 && !OverviewSearchText.MatchesText(query, plain)) continue;
             if (emitted.Add(group.Key)) _filteredRecords.Add(plain);
             string text = "[x" + group.Count + "] " + group.Latest.Message.Replace("\r", " ").Replace("\n", " ");
             _pinLines.Add((text, group.Latest.Level, plain, group.Latest.Time==default?"-":group.Latest.Time.ToString("HH:mm:ss.fff"), mod, group.Latest.Category == Diagnostics.ManagerLog.CategoryLabel));
@@ -628,7 +669,7 @@ internal sealed class LogWindow : MonoBehaviour
         if(begin && !pinned && index<lines.Count && lines[index].Text.StartsWith("···+",StringComparison.Ordinal)) { _expandedRecords.Add(lines[index].Record); _selecting=false; _scroll.enabled=true; Refilter(); }
     }
     internal void EndSelection() { _selecting = false; _scroll.enabled = true; _pinScroll.enabled = true; _drawnRevision = -1; }
-    internal void UserScroll() { _follow = false; }
+    internal void UserScroll() { _follow = false; _jumpLatest = 0; }
     private RectTransform? _wiredLayer; private bool _layerWired; private GameObject? _layerOpener; private CanvasGroup? _baseGroup;
     /// <summary>1.1.4 (gamepad review): option / detail panels are built under the window, outside its navigation, so the
     /// controller could not reach them. Each new panel gets its own navigation and the first control; the window behind
@@ -722,71 +763,10 @@ internal sealed class LogWindow : MonoBehaviour
         for (int i = a.Line; i <= b.Line && i < lines.Count; i++) { string line = lines[i].Text; int start = i == a.Line ? Math.Min(a.Char, line.Length) : 0, end = i == b.Line ? Math.Min(b.Char, line.Length) : line.Length; parts.Add(line.Substring(start, Math.Max(0, end - start))); }
         GUIUtility.systemCopyBuffer = string.Join("\n", parts);
     }
-    private void ShowExportOptions()
-    {
-        if (_options != null) Destroy(_options.gameObject);
-        _options = OverviewUi.Panel("LogExportOptions", _panel, ModConfigLook.Surface(new Color(.12f, .16f, .18f, 1))); OverviewUi.Place(_options, 30, 140, Math.Min(830, _panel.rect.width - 60), 290);Near(_options,(RectTransform)_exportFolderButton.transform);
-        _exportChoices.Clear();
-        var choices = _tab == "custom" ? new[] { Loc.T("Export current custom log", "导出当前自定义日志", "匯出目前自訂日誌") }
-            : new[] { Loc.T("BepInEx log", "BepInEx 日志", "BepInEx 日誌"), Loc.T("Game log", "游戏日志", "遊戲日誌"), Loc.T("Both logs", "两种日志", "兩種日誌") };
-        for (int i = 0; i < choices.Length; i++) { int scope = i; var b = OverviewUi.Button(_options, choices[i], () => _scope = scope, 230, 32, UiActionRole.Edit); OverviewUi.Place((RectTransform)b.transform, 14 + i * 245, 14, 230, 32); _exportChoices.Add(b); }
-        var check = OverviewUi.Check(_options, _includeMetadata, value => _includeMetadata = value); OverviewUi.Place((RectTransform)check.transform, 14, 64, 28, 28);
-        // 1.1.0（MCE）：诊断信息不含方案 / 配置差异 / 待重启项目（MCE 没有这些），说明文字照实改。
-        var label = OverviewUi.Text(_options, Loc.T("Include version and mod information", "附带版本与模组信息", "附帶版本與模組資訊"), 18); OverviewUi.Place(label.rectTransform, 50, 64, 500, 28);
-        var tip = OverviewUi.Text(_options, Loc.T("For debugging and troubleshooting only: includes game, BepInEx and ModConfig Enhance versions, the mod list with loaded/enabled states, and core components. No configuration values are included.", "仅用于 Debug 和故障排查：附带游戏、BepInEx 与 ModConfig Enhance 版本，模组列表及加载／启用状态，基础组件；不含任何配置值。", "僅用於除錯和故障排查：附帶遊戲、BepInEx 與 ModConfig Enhance 版本，模組清單及載入／啟用狀態，基礎組件；不含任何設定值。"), 14); OverviewUi.Place(tip.rectTransform, 14, 100, _options.rect.width - 28, 65); tip.textWrappingMode = TextWrappingModes.Normal;
-        var hover = check.gameObject.AddComponent<LogHoverTip>(); hover.Text = tip;
-        var labelHover = label.gameObject.AddComponent<LogHoverTip>(); label.raycastTarget = true; labelHover.Text = tip; tip.gameObject.SetActive(false);
-        var note = OverviewUi.Text(_options, Loc.T("Exports the complete source, regardless of search filters. Log text is preserved.", "导出完整来源，不受搜索筛选影响。日志正文保留原文。", "匯出完整來源，不受搜尋篩選影響。日誌正文保留原文。"), 14); OverviewUi.Place(note.rectTransform, 14, 174, _options.rect.width - 28, 28);
-        var save = OverviewUi.Button(_options, GamepadSupport.IsGamepad ? Loc.T("Export to the export folder", "导出到导出文件夹", "匯出到匯出資料夾") : Loc.T("Choose location and export", "选择位置并导出", "選擇位置並匯出"), BeginExport, 190, 34, UiActionRole.Commit); OverviewUi.Place((RectTransform)save.transform, 14, 235, 190, 34);
-        var cancel = OverviewUi.Button(_options, Loc.T("Cancel", "取消", "取消"), () => { Destroy(_options.gameObject); _options = null; }, 100, 34); OverviewUi.Place((RectTransform)cancel.transform, 220, 235, 100, 34);
-
-        foreach (var labelText in _options.GetComponentsInChildren<TextMeshProUGUI>(true)) labelText.text = DiagnosticUiLanguage.Text(labelText.text);
-    }
-    private void BeginExport()
-    {
-        if (_export != null) return;
-        try
-        {
-            _exportStarted = DateTime.Now;
-            string fileName = "PEAK日志_" + _exportStarted.ToString("yyyy-MM-dd_HH-mm-ss") + ".zip";
-            // 2.4.3: a dialog that cannot open no longer aborts the export; fall back to the fixed export folder and say so.
-            string? fallbackNote = null;
-            string? destination = null, pickerFailure = null;
-            // 1.1.4 (gamepad review): the Win32 save dialog cannot be driven with a controller; use the fixed folder.
-            if (GamepadSupport.IsGamepad) pickerFailure = "controller";
-            if (pickerFailure != null || !LogSavePicker.TrySelect(fileName, out destination, out pickerFailure))
-            {
-                destination = LogSavePicker.FallbackPath(_repo.ConfigRootDirectory, fileName);
-                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                fallbackNote = "fixed";
-                Plugin.Log.LogWarning("[日志导出] 保存对话框不可用（" + pickerFailure + "），改存到 " + destination);
-            }
-            if (destination == null) return;
-            JObject? metadata = _includeMetadata ? _repo.CaptureDiagnosticMetadata(_installedMods) : null;
-            if (metadata != null) metadata["exportRequestedAt"] = _exportStarted;
-            var sources = new List<LogExportSource>(); var custom = _custom;
-            if (_tab == "custom")
-            {
-                if (custom == null) throw new IOException("未选择自定义日志来源。");
-                // Provider snapshot is acquired on the worker, not on the Unity thread.
-                sources.Add(new LogExportSource { Name = "自定义日志.log", Path = custom.File });
-            }
-            else
-            {
-                // 1.1.0.a（实测修正）：在看历史时导出那一次的副本；那一次没存到的来源跳过（两种都没有时报错）。
-                string bep = _history > 0 ? HistoryPath(false) : Path.Combine(BepInEx.Paths.BepInExRootPath, "LogOutput.log");
-                if (_scope is 0 or 2 && bep.Length > 0) sources.Add(new LogExportSource { Name = "BepInEx_LogOutput.log", Path = bep });
-                if (_scope is 1 or 2) { string path = _history > 0 ? HistoryPath(true) : _tab == "game" ? _path : GamePaths().FirstOrDefault(File.Exists) ?? GamePaths().First(); if (path.Length > 0) sources.Add(new LogExportSource { Name = "PEAK_" + Path.GetFileName(path), Path = path }); }
-                if (sources.Count == 0) throw new IOException(T("No log was saved for this run.", "这一次启动没有保存日志。", "這一次啟動沒有儲存日誌。"));
-            }
-            _exportDestination = destination; _exportSucceeded = false;
-            _export = Task.Run(() => { if (custom != null && custom.File.Length == 0) sources[0].Records = MceLogApi.Read(custom); LogExport.Save(destination, sources, metadata); });
-            _exportFallbackNote = fallbackNote;
-            _error = "正在后台导出……"; if (_options != null) Destroy(_options.gameObject); _options = null;
-        }
-        catch (Exception e) { _error = "导出失败：" + e.Message; }
-    }
-    private void OnDestroy() { var reader = _reader; if (_read == null) reader?.Dispose(); else _ = _read.ContinueWith(_ => reader?.Dispose()); }
+    // 1.1.1.a：导出面板（ShowExportOptions / BeginExport 及进度、结果页）移到 LogWindow.Export.cs，重做成对话框样式。
+    /// <summary>1.1.1.a：当前开着的日志窗口（没有时为 null；Unity 对象，用前仍要判空）。</summary>
+    internal static LogWindow? Current { get; private set; }
+    private void OnDestroy() { if (Current == this) Current = null; var reader = _reader; if (_read == null) reader?.Dispose(); else _ = _read.ContinueWith(_ => reader?.Dispose()); }
 }
 /// <summary>1.1.0（MCE 第 10 章）：私有替代 IGMM OverviewController.cs 里的 OverviewHeaderClick（表头点击）。
 /// MCE 没有抄回 OverviewHeaderClick（只有日志窗口用表头点击），这里就是唯一的实现。</summary>

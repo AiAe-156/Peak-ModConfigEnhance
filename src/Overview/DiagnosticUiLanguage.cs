@@ -39,6 +39,10 @@ internal static class DiagnosticUiLanguage
         ("文字选择中，点击空白清除选择", "Selecting text; click to clear", "文字選取中，點擊空白處清除選取"), ("导出失败：", "Export failed: ", "匯出失敗："),
         ("导出完成：", "Export complete: ", "匯出完成："), ("导出完成（固定位置）：", "Export complete (fixed folder; the save dialog could not open): ", "匯出完成（固定位置）："), ("正在后台导出……", "Exporting in background...", "正在背景匯出……"),
         ("未选择自定义日志来源。", "No custom log source selected.", "未選擇自訂日誌來源。"),
+        // 1.1.1.a：导出失败时的原因（LogExport.Save 抛出的中文消息）显示在新导出面板里，照 IGMM 补三条。
+        ("没有选择日志来源。", "No log source selected.", "沒有選擇日誌來源。"),
+        ("采集期间日志被截断：", "The log was truncated while exporting: ", "匯出期間日誌被截斷："),
+        ("采集期间日志已轮换，请重试：", "The log was rotated while exporting; try again: ", "匯出期間日誌已輪換，請重試："),
         ("关闭", "Close", "關閉"), ("取消", "Cancel", "取消"),
         (" 行", " lines", " 行"),
     };

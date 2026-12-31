@@ -71,7 +71,7 @@ internal static class OverviewPageCache
         if (full.StartsWith(_data, StringComparison.OrdinalIgnoreCase))
         {
             // 1.1.0（MCE）：个人数据目录里只有 overview.json 影响概览内容（IGMM 是 profiles/、data/runtime/… 那一串）。
-            if (full.Equals(_statePath, StringComparison.OrdinalIgnoreCase)) Interlocked.Increment(ref _content);
+            if (full.Equals(_statePath, StringComparison.OrdinalIgnoreCase) || full.StartsWith(Path.Combine(_data, GroupFileStore.Folder) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) Interlocked.Increment(ref _content);
             return;
         }
         if (full.StartsWith(_config, StringComparison.OrdinalIgnoreCase))

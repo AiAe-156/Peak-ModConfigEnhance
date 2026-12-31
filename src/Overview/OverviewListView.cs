@@ -342,12 +342,14 @@ internal sealed partial class OverviewListView : IDisposable
             float y = BuildInfrastructure(0, width, xEnable, goalWidth, xName, nameWidth, xSettings, xHome, xFolder, xVersion, versionWidth, xAuthor, authorWidth, xDescription, compact); int index = 0;
             var headers = HeaderOrder(layoutRows); int nextHeader = 0;
             bool collapseApplies = _relatedMods == null && _searchQuery.Length == 0;
+            // 1.1.2.a（同步 IGMM 2026-11-22）：上一行的下边，用来算本行竖线要向上补多少（GroupRowGeometry）。
+            float lastBottom = y;
             void EmitHeader(string id)
             {
                 // A header under a collapsed ancestor is folded away with its parent.
                 if (collapseApplies && Groups.HeaderHidden(id, _repo.State.collapsedGroups)) return;
                 int depth = Math.Max(1, Groups.Depth(id));
-                y += y > 0 ? GroupGapBefore : 2; BuildGroupHeader(id, y, width, layoutRows); y += HeaderHeight(depth) + GroupGapAfter;
+                y += y > 0 ? GroupGapBefore : 2; BuildGroupHeader(id, y, width, layoutRows, y - lastBottom); lastBottom = y + HeaderHeight(depth); y += HeaderHeight(depth) + GroupGapAfter;
             }
             void EmitHeadersThrough(string id)
             {
@@ -367,12 +369,16 @@ internal sealed partial class OverviewListView : IDisposable
                 if (collapseApplies && RowHiddenByCollapse(groupId)) continue;
                 int capturedIndex=index++;
                 float rowY=y;
+                // 1.1.2.a（同步 IGMM 2026-11-22，用户实测）：子分组成员按层级缩进（勾选框、序号、名称起点右移，右侧各列不动），竖线向上补满行间空隙。
+                float gapAbove=rowY-lastBottom, memberIndent=MemberIndent(groupId);
+                float rowEnable=xEnable+memberIndent, rowIndex=xIndex+memberIndent, rowName=xName+memberIndent;
+                lastBottom=rowY+RowHeight-2;
                 System.Collections.IEnumerator BuildModLayers(RectTransform row)
                 {
                 _dropAreas[row] = (groupId, mod);
                 var enablement=row.gameObject.AddComponent<OverviewEnablementBinding>();
                 enablement.Mod=mod;enablement.Target=()=>_repo.PlannedEnabled(mod);
-                DrawRails(row, groupId, RowHeight);
+                DrawRails(row, groupId, RowHeight-2, false, gapAbove);
                 var interaction = row.GetComponent<OverviewRowInteraction>() ?? row.gameObject.AddComponent<OverviewRowInteraction>();
                 interaction.DragStateChanged=()=>_warmAfter=Time.unscaledTime+.25f;
                 interaction.NativeScroll = _scroll; interaction.ForwardScroll = () => !_authorMode;
@@ -382,7 +388,7 @@ internal sealed partial class OverviewListView : IDisposable
                 interaction.Dropped = () => { if (_draggedGroup == null) MoveSelected(groupId, mod); }; // 拖分组标题时松在模组行上不动（实测修正 2026-11-16）
                 interaction.DragFinished = EndDragFeedback;
                 bool ownMod = string.Equals(mod.Guid, Plugin.PluginGuid, StringComparison.OrdinalIgnoreCase);
-                Label(row, (capturedIndex+1).ToString(), xIndex, 4, indexWidth, 32, 20).name = "RowIndex";
+                Label(row, (capturedIndex+1).ToString(), rowIndex, 4, indexWidth, 32, 20).name = "RowIndex";
                 // 1.1.0（MCE）：没有来源标签（商店 / 本地 / 待定）、变动账本、待保存 / 待重启角标、更新提示与冲突角标；
                 // 名称后的角标只剩嵌套与形态（资源包 / 散放 DLL），槽位仍按 StatusChip 固定位置，右边界与 IGMM 关掉来源标签时一致。
                 float laneRight = xState - 26;
@@ -392,14 +398,14 @@ internal sealed partial class OverviewListView : IDisposable
                 // Slots are fixed (StatusChip.*Slot), so the lane must reach the leftmost slot in use.
                 int laneChips=shapeChip?StatusChip.ShapeSlot+1:nestedChip?StatusChip.NestedSlot+1:0;
                 float updateSpace=StatusChip.Reserve(laneChips);
-                float titleWidth = Mathf.Max(20, laneRight - updateSpace - xName);
+                float titleWidth = Mathf.Max(20, laneRight - updateSpace - rowName);
                 // A single TMP line lays out the main name first, then as much of the
                 // smaller gray original as fits. Do not reserve two estimated boxes.
-                var title = Label(row, OverviewLanguageBridge.DisplayNameWithOriginal(mod), xName, 4, titleWidth, 34, 19);
+                var title = Label(row, OverviewLanguageBridge.DisplayNameWithOriginal(mod), rowName, 4, titleWidth, 34, 19);
                 OverviewUi.ReadableName(title, titleWidth);
                 title.richText = true;
                 title.margin = Vector4.zero;
-                OverviewUi.PlaceClipped(title, xName, 4, titleWidth, 34);
+                OverviewUi.PlaceClipped(title, rowName, 4, titleWidth, 34);
                 BindDependencyHint(title.gameObject, mod);
                 BindGamepadName(title.gameObject, mod);
                 if (ownMod) OverviewRowActions.HighlightSelf(title);
@@ -422,7 +428,7 @@ internal sealed partial class OverviewListView : IDisposable
                 yield return null;
                 // 1.1.0（MCE）：启用勾只读（不可点），只显示当前状态；颜色 / 悬停说明见 ModEnablementPresentation。
                 var enabled = OverviewUi.Check(row, _repo.PlannedEnabled(mod), _ => { }); enabled.interactable = false;
-                OverviewUi.Place((RectTransform)enabled.transform, xEnable + (goalWidth - 24) / 2, (row.rect.height - 24) / 2, 24, 24);
+                OverviewUi.Place((RectTransform)enabled.transform, rowEnable + (goalWidth - 24) / 2, (row.rect.height - 24) / 2, 24, 24);
                 enablement.Checkbox=enabled;
                 yield return null;
                 // 没有可显示设置项（或插件没加载）就灰掉齿轮，省得点进去只看到一句错误。
@@ -450,7 +456,7 @@ internal sealed partial class OverviewListView : IDisposable
                 // Put status dots in the strip above the text. Attaching them to the
                 // title reserved 46 units of right margin even with no pending state.
                 var nameMarkers = OverviewUi.Rect("NameMarkers", row);
-                OverviewUi.Place(nameMarkers, xName, 0, Mathf.Max(1, laneRight - xName), 32);
+                OverviewUi.Place(nameMarkers, rowName, 0, Mathf.Max(1, laneRight - rowName), 32);
                 // 实测修正：去掉「已停用行把主页图标染蓝」（IGMM 照抄来的，用来标来源已确认；MCE 没有来源确认，只会让亮暗跟启停走）。
                 if (nestedChip)
                 {
@@ -499,9 +505,11 @@ internal sealed partial class OverviewListView : IDisposable
                 }
             }
             finally { _building = false; }
-            RefreshVirtualRows();
-            if (_overviewSearch == null || !_overviewSearch.isFocused) RestoreRowFocus(oldFocus);
+            // 1.1.2.a（同步 IGMM 2026-11-21，逐行载入起点）：本代建行顺序在第一次 RefreshVirtualRows 时按当时视口定死，
+            // 所以「搜索改完回到顶部」「把焦点行滚回视野」这两种滚动要先做，再开始建行；原来先建行、后滚动，起点落在滚走前的位置。
             if (cleared && _searchRefreshPending && _searchQuery == _searchInput.Trim() && Time.unscaledTime >= _searchAfter) { _searchRefreshPending = false; _scroll.verticalNormalizedPosition = 1; }
+            if (_overviewSearch == null || !_overviewSearch.isFocused) RestoreRowFocus(oldFocus);
+            RefreshVirtualRows();
             if (cleared && _opened) PlayAppearance();
         }
     }
@@ -607,7 +615,7 @@ internal sealed partial class OverviewListView : IDisposable
     }
     private int GroupOrder(string id) => GroupSortKey(id);
     private Color GroupColor(string id) => string.IsNullOrEmpty(id) ? OverviewUi.Muted : ColorUtility.TryParseHtmlString(_repo.State.groups.FirstOrDefault(g => g.id == id)?.color ?? "", out Color color) ? color : OverviewUi.Blue;
-    private void BuildGroupHeader(string groupId, float y, float width, IReadOnlyList<OverviewMod> layoutRows)
+    private void BuildGroupHeader(string groupId, float y, float width, IReadOnlyList<OverviewMod> layoutRows, float gapAbove)
     {
         OverviewGroup? group = Groups.Get(groupId);
         int depth = Math.Max(1, Groups.Depth(groupId));
@@ -617,7 +625,7 @@ internal sealed partial class OverviewListView : IDisposable
         AddVirtualRow("group:"+groupId, "Group_"+groupId, y, height, width-15, row => {
         row.GetComponent<Image>().color=Color.Lerp(ModConfigLook.Surface(new Color(.1f,.11f,.12f,.95f)), new Color(groupTint.r,groupTint.g,groupTint.b,.95f), depth <= 1 ? .14f : .09f);
         _dropAreas[row] = (groupId, null);
-        float rails = DrawRails(row, groupId, height);
+        float rails = DrawRails(row, groupId, height, true, gapAbove);
         float indent = (depth - 1) * GroupIndent, left = Mathf.Max(rails + 4, indent + 7);
         bool collapsed = _repo.State.collapsedGroups.Contains(groupId); // 1.1.0（MCE）：没有标签筛选
         var arrow = OverviewUi.IconButton(row, collapsed ? "triangle-right" : "triangle-down", () => { if (!_repo.State.collapsedGroups.Remove(groupId)) _repo.State.collapsedGroups.Add(groupId); SaveUi(); _selected.Clear(); _anchor = -1; RenderFold(); }, 22, 26); OverviewUi.Place((RectTransform)arrow.transform, left, (height - 26) / 2, 22, 26);

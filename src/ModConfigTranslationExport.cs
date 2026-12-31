@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using BepInEx;
@@ -151,11 +152,16 @@ internal static class ModConfigTranslationExport
 
     // ── 执行 ────────────────────────────────────────────────────────
 
-    private static void Run(bool untranslatedOnly)
+    internal static void Run(bool untranslatedOnly)
     {
         try
         {
             List<ModTexts> mods = Collect();
+            var shared=new HashSet<string>(mods.Where(m=>m.Guid!="package").SelectMany(m=>
+                m.Sections.SelectMany(sec=>sec.Texts.Prepend(sec.Section)).Concat(new[]{m.Name,m.RawName,m.Description})
+                .Select(x=>x.Trim()).Distinct(StringComparer.Ordinal))
+                .GroupBy(t=>t,StringComparer.Ordinal).Where(g=>g.Count()>1).Select(g=>g.Key),StringComparer.Ordinal);
+            foreach(var mod in mods)mod.Shared=shared;
             if (ModConfigSidebarWidgets.ExportSelectedOnly)
             {
                 // 本模组自己的选项永远在（导出文件同时是本模组的语言文件）
@@ -166,7 +172,7 @@ internal static class ModConfigTranslationExport
             Func<string, bool> isTranslated = untranslatedOnly ? text => Loc.HasTranslation(text) || Loc.HasBuiltInConfigText(text) : _ => false;
             bool liveQuery = untranslatedOnly;
 
-            string file = Write(mods, untranslatedOnly, isTranslated, liveQuery, out int written, out int skipped, out int noNeed);
+            string file = Write(mods, untranslatedOnly, isTranslated, liveQuery, out int written, out int skipped, out int noNeed, out ExportCounts counts);
             string summary = untranslatedOnly
                 ? Loc.Format("NOTICE_UNTRANSLATED", written, skipped, noNeed)
                 : Loc.Format("NOTICE_EXPORTED", written);
@@ -175,6 +181,8 @@ internal static class ModConfigTranslationExport
                 summary += Loc.Format("NOTICE_SELECTED_MODS", mods.Count);
             }
 
+            // 2026-11-23（用户要求）：说明这些条目来自多少个模组、各占多少。
+            summary += "\n" + counts.Describe(mods.Count);
             Notify(summary + "\n" + file);
             Plugin.Log.LogInfo($"[翻译导出] {summary.Replace("\n", " ")} → {file}");
         }
@@ -185,7 +193,7 @@ internal static class ModConfigTranslationExport
         }
     }
 
-    private static void Notify(string text, bool warning = false)
+    internal static void Notify(string text, bool warning = false)
     {
         ModConfigDescriptionPanel.Current?.ShowNotice(text, warning);
     }
@@ -194,6 +202,10 @@ internal static class ModConfigTranslationExport
 
     private sealed class ModTexts
     {
+        internal List<(string Section,string Key,string DescriptionKey)> Hotkeys=new();
+        internal string RawName = "";
+        internal HashSet<string> Shared=new(StringComparer.Ordinal);
+        internal readonly Dictionary<string,string> Context=new(StringComparer.Ordinal);
         internal string Name = "";
         internal string Guid = "";
         internal string Version = "";
@@ -217,7 +229,7 @@ internal static class ModConfigTranslationExport
 
             ModTexts mod = new ModTexts
             {
-                Name = FixNaming(plugin.Metadata.Name),
+                RawName = plugin.Metadata.Name, Name = FixNaming(plugin.Metadata.Name),
                 Guid = plugin.Metadata.GUID,
                 Version = plugin.Metadata.Version.ToString(),
             };
@@ -231,6 +243,7 @@ internal static class ModConfigTranslationExport
                     continue;
                 }
 
+                if(Overview.OverviewHotkeyAdapter.Create(entry)!=null)mod.Hotkeys.Add((entry.Definition.Section,entry.Definition.Key,Loc.HotkeyDescriptionKey(mod.Guid,entry.Definition.Section,entry.Definition.Key)));
                 if (!IsSupported(entry))
                 {
                     continue;
@@ -238,7 +251,10 @@ internal static class ModConfigTranslationExport
 
                 List<string> texts = SectionTexts(mod, entry.Definition.Section);
                 texts.Add(entry.Definition.Key);
-                string description = ModConfigDescriptionPanel.FormatDescription(entry);
+                string description = entry.Description?.Description?.Replace("\r\n","\n").Replace('\r','\n').Trim() ?? "";
+                string label=entry.Definition.Key;
+                mod.Context[label]="Setting · "+label;
+                if(description.Length>0)mod.Context[description]="Description · "+label;
                 if (description.Length > 0)
                 {
                     texts.Add(description);
@@ -246,16 +262,37 @@ internal static class ModConfigTranslationExport
 
                 foreach (string choice in Choices(entry))
                 {
-                    texts.Add(choice);
+                    texts.Add(choice); mod.Context[choice]="Option · "+label;
                 }
             }
 
-            if (mod.Sections.Count > 0)
+            // 2026-11-23：没有配置项的模组也要导出介绍，否则模组列表的介绍永远进不了漏翻清单。
+            mod.Description = ModConfigDescriptionPanel.Panel.ReadModDescription(plugin.Location, showFallback: false);
+            if (mod.RawName.Length>0 || mod.Sections.Count > 0 || mod.Description.Length > 0)
             {
-                mod.Description = ModConfigDescriptionPanel.Panel.ReadModDescription(plugin.Location, showFallback: false);
                 result.Add(mod);
             }
         }
+
+        // 未加载（停用）或说明文件被改名为 manifest.json.old 的包：模组列表照样显示它们的介绍，这里按说明文件补齐。
+        try
+        {
+            var known = new HashSet<string>(result.Select(m => m.Description), StringComparer.Ordinal);
+            foreach (string manifest in Directory.EnumerateFiles(Paths.PluginPath, "manifest.json*", SearchOption.AllDirectories)
+                .Where(f => f.EndsWith("manifest.json", StringComparison.OrdinalIgnoreCase) || f.EndsWith("manifest.json.old", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var data = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(manifest, Encoding.UTF8));
+                    string text = ((string?)data["description"] ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Trim();
+                    if (text.Length == 0 || !known.Add(text)) continue;
+                    result.Add(new ModTexts { Name = (string?)data["name"] ?? "", Guid = "package", Version = (string?)data["version_number"] ?? "", Description = text });
+                }
+                catch (Exception) { }
+            }
+        }
+        catch (Exception ex) { Plugin.Log.LogWarning("[翻译导出] 扫描包说明文件失败: " + ex.Message); }
 
         return result;
     }
@@ -381,8 +418,19 @@ internal static class ModConfigTranslationExport
 
     // ── 写文件 ──────────────────────────────────────────────────────
 
-    private static string Write(List<ModTexts> mods, bool untranslatedOnly, Func<string, bool> isTranslated, bool liveQuery, out int written, out int skipped, out int noNeed)
+    /// <summary>一次导出里各部分写出了多少条。</summary>
+    private struct ExportCounts
     {
+        internal int Interface, Mods, ModEntries;
+        internal string Describe(int checkedMods) => Loc.F(
+            "ModConfig Enhance interface: {0} · {1} of {2} mods: {3} entries",
+            "ModConfig Enhance 界面 {0} 条 · {2} 个模组中有 {1} 个共 {3} 条",
+            "ModConfig Enhance 介面 {0} 條 · {2} 個模組中有 {1} 個共 {3} 條",
+            Interface, Mods, checkedMods, ModEntries);
+    }
+    private static string Write(List<ModTexts> mods, bool untranslatedOnly, Func<string, bool> isTranslated, bool liveQuery, out int written, out int skipped, out int noNeed, out ExportCounts counts)
+    {
+        counts = default;
         Directory.CreateDirectory(ExportDirectory);
         string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
         string file = Path.Combine(ExportDirectory,
@@ -400,6 +448,15 @@ internal static class ModConfigTranslationExport
             : L("texts to translate", "待翻译文本", "待翻譯文字")) + " · " + DateTime.Now.ToString("yyyy-MM-dd HH:mm"));
         Line("// ==============================================================");
         Line("//");
+        Line(L("// Translators and AI: identical source text may mean different things in different mods. Read the mod, section, setting, description and options together.",
+            "// 翻译员与 AI 请注意：相同原文在不同模组中可能具有不同含义。请结合当前模组、分区、配置项、说明和可选值翻译。",
+            "// 翻譯員與 AI 請注意：相同原文在不同模組中可能具有不同含義。請結合目前模組、分區、設定項、說明和可選值翻譯。"));
+        Line(L("// @mod(GUID) source is specific to that mod. Keep the entire key. Never combine keys across mods. Scoped translations take priority over shared translations.",
+            "// @mod(GUID) 原文 是该模组的专属键，优先于通用译文。完整保留等号左侧，不得跨模组合并或套用其他模组的语境。",
+            "// @mod(GUID) 原文 是該模組的專屬鍵，優先於通用譯文。完整保留等號左側，不得跨模組合併或套用其他模組的語境。"));
+        Line(L("// Keep placeholders, markup and escapes. Leave uncertain terms blank. Use the same translation for both forms of a mod name.",
+            "// 保留占位符、富文本和转义符。无法确认的术语请留空，同一模组的原名和加空格名请使用相同译文。",
+            "// 保留佔位符、富文字和跳脫字元。無法確認的術語請留空，同一模組的原名和加空格名請使用相同譯文。"));
         Line(L("//   ★ Format: one entry per line — \"original=translation\". Left of = is the original text; write your translation on the right.",
                "//   ★ 基本格式：每行一条「原文=译文」—— = 左边是原文，右边写译文。",
                "//   ★ 基本格式：每行一條「原文=譯文」—— = 左邊是原文，右邊寫譯文。"));
@@ -451,7 +508,7 @@ internal static class ModConfigTranslationExport
                     : L("//   Untranslated only. MCE_ keys are checked against the active language group; other texts fall back to exact matches in Translation .txt files.",
                         "//   只含未翻译条目：MCE_ 键查当前语言组；其余文本退回按 Translation 下 .txt 原文精确匹配。",
                         "//   只含未翻譯條目：MCE_ 鍵查目前語言組；其餘文字退回按 Translation 下 .txt 原文精確比對。"));
-                Line(L("//   Originals that already contain CJK characters count as \"no need\" and are not listed.",
+                if((Loc.SelectedLanguageGroup?.Code??Loc.FollowStem()).StartsWith("zh",StringComparison.OrdinalIgnoreCase))Line(L("//   Originals that already contain CJK characters count as \"no need\" and are not listed.",
                        "//   已含中文的原文按「无需翻译」计，不列出。",
                        "//   已含中文的原文按「無需翻譯」計，不列出。"));
             }
@@ -487,37 +544,72 @@ internal static class ModConfigTranslationExport
         }
 
         sb.Append('\n');
+        counts.Interface = written;
 
         HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
+        var managerOriginals=new HashSet<string>(seen,StringComparer.Ordinal);
         foreach (ModTexts mod in mods)
         {
             StringBuilder block = new StringBuilder();
             int blockCount = 0;
-            blockCount += Emit(block, mod.Name, seen, isTranslated, untranslatedOnly, ref skipped, ref noNeed);
-            blockCount += Emit(block, mod.Description, seen, isTranslated, untranslatedOnly, ref skipped, ref noNeed);
+            foreach(var hotkey in mod.Hotkeys)
+            {
+                if(untranslatedOnly && Loc.GetHotkeyDescription(mod.Guid,hotkey.Section,hotkey.Key).Length>0){skipped++;continue;}
+                block.Append("// Hotkey · ").Append(Escape(hotkey.Section)).Append(" / ").Append(Escape(hotkey.Key)).Append('\n');
+                block.Append(hotkey.DescriptionKey).Append("=\n");blockCount++;
+            }
+            string Key(string text)
+            {
+                string raw=text.Trim();
+                if(raw.Length==0 || mod.Guid=="package") return text;
+                string scoped=Loc.ScopedKey(mod.Guid,raw);
+                return managerOriginals.Contains(raw)||mod.Shared.Contains(raw)||Loc.SelectedLanguageGroup?.Entries.ContainsKey(scoped)==true?scoped:text;
+            }
+            bool Covered(string text)
+            {
+                if(isTranslated(text))return true;
+                string prefix="@mod("+mod.Guid+") ";
+                return text.StartsWith(prefix,StringComparison.Ordinal)&&isTranslated(text.Substring(prefix.Length));
+            }
+            if(mod.Guid!="package")
+            {
+                blockCount+=Emit(block,Key(mod.RawName),seen,Covered,untranslatedOnly,ref skipped,ref noNeed);
+                blockCount+=Emit(block,Key(mod.Name),seen,Covered,untranslatedOnly,ref skipped,ref noNeed);
+            }
+            blockCount += Emit(block, Key(mod.Description), seen, Covered, untranslatedOnly, ref skipped, ref noNeed);
             foreach ((string Section, List<string> Texts) item in mod.Sections)
             {
                 StringBuilder sectionBlock = new StringBuilder();
-                int sectionCount = Emit(sectionBlock, item.Section, seen, isTranslated, untranslatedOnly, ref skipped, ref noNeed);
+                int sectionCount = Emit(sectionBlock, Key(item.Section), seen, Covered, untranslatedOnly, ref skipped, ref noNeed);
                 foreach (string text in item.Texts)
                 {
-                    sectionCount += Emit(sectionBlock, text, seen, isTranslated, untranslatedOnly, ref skipped, ref noNeed);
+                    int start=sectionBlock.Length;
+                    int added=Emit(sectionBlock, Key(text), seen, Covered, untranslatedOnly, ref skipped, ref noNeed);
+                    if(added>0 && mod.Context.TryGetValue(text,out var hint))sectionBlock.Insert(start,"// "+Escape(hint)+"\n");
+                    sectionCount+=added;
                 }
 
                 if (sectionCount > 0)
                 {
-                    block.Append("// -- [").Append(item.Section).Append("]\n").Append(sectionBlock);
+                    block.Append("// -- [").Append(Escape(item.Section)).Append("]\n").Append(sectionBlock);
                     blockCount += sectionCount;
                 }
             }
 
             if (blockCount > 0)
             {
-                sb.Append("// ==== ").Append(mod.Name).Append(" (").Append(mod.Guid).Append(' ').Append(mod.Version).Append(") ====\n");
+                sb.Append("// ==== ").Append(Escape(mod.Name)).Append(" (").Append(Escape(mod.Guid)).Append(' ').Append(mod.Version).Append(") ====\n");
+                if(mod.Description.Length>0)sb.Append("// About · ").Append(Escape(mod.Description)).Append('\n');
                 sb.Append(block).Append('\n');
-                written += blockCount;
+                written += blockCount; counts.Mods++; counts.ModEntries += blockCount;
             }
         }
+
+        // 统计写在文件末尾的注释里。
+        sb.Append("// ").Append(untranslatedOnly
+            ? Loc.Format("NOTICE_UNTRANSLATED", written, skipped, noNeed)
+            : Loc.Format("NOTICE_EXPORTED", written)).Append('\n');
+        sb.Append("// ").Append(counts.Describe(mods.Count)).Append('\n');
 
         File.WriteAllText(file, sb.ToString(), new UTF8Encoding(false));
         return file;
@@ -538,7 +630,7 @@ internal static class ModConfigTranslationExport
                 return 0;
             }
 
-            if (ContainsCjk(text))
+            if (ContainsCjk(text) && (Loc.SelectedLanguageGroup?.Code??Loc.FollowStem()).StartsWith("zh",StringComparison.OrdinalIgnoreCase))
             {
                 noNeed++;
                 return 0;

@@ -39,11 +39,15 @@ public static class MceLogApi
     }
     public static IDisposable RegisterFile(string pluginGuid, string sourceId, string displayName, string absolutePath)
     {
+        EnsureActive();
         if (!Path.IsPathRooted(absolutePath)) throw new ArgumentException("An absolute log path is required.");
-        return Register(new Source { Id = Identity(pluginGuid, sourceId), Name = displayName, File = Path.GetFullPath(absolutePath) });
+        return Register(new Source { Id = Identity(pluginGuid, sourceId), Name = displayName, File = Path.GetFullPath(absolutePath) }, host: false);
     }
     public static IDisposable RegisterSnapshot(string pluginGuid, string sourceId, string displayName, Func<IReadOnlyList<MceLogRecord>> snapshot)
-        => Register(new Source { Id = Identity(pluginGuid, sourceId), Name = displayName, Snapshot = snapshot ?? throw new ArgumentNullException(nameof(snapshot)) });
+    {
+        EnsureActive();
+        return Register(new Source { Id = Identity(pluginGuid, sourceId), Name = displayName, Snapshot = snapshot ?? throw new ArgumentNullException(nameof(snapshot)) }, host: false);
+    }
     /// <summary>Reflection-friendly optional bridge. Copy an existing numbered plain-text log; epoch changes on clear. No Unity calls in either callback.</summary>
     public static IDisposable RegisterTextSnapshot(string pluginGuid, string sourceId, string displayName, Func<IReadOnlyDictionary<long, string>> snapshot, Func<string> epoch)
     {
@@ -52,8 +56,20 @@ public static class MceLogApi
     }
     public static MceLogChannel CreateChannel(string pluginGuid, string sourceId, string displayName, int capacity = 2000)
     {
+        EnsureActive();
+        return CreateChannelCore(pluginGuid, sourceId, displayName, capacity, host: false);
+    }
+
+    internal static MceLogChannel CreateHostChannel(string pluginGuid, string sourceId, string displayName, int capacity = 2000)
+    {
+        if (!ManagerActivation.CanRegisterHost) throw new InvalidOperationException("The manager host is not initializing or active.");
+        return CreateChannelCore(pluginGuid, sourceId, displayName, capacity, host: true);
+    }
+
+    private static MceLogChannel CreateChannelCore(string pluginGuid, string sourceId, string displayName, int capacity, bool host)
+    {
         var channel = new MceLogChannel(Math.Max(1, Math.Min(MaximumRecords, capacity)));
-        channel.Registration = RegisterSnapshot(pluginGuid, sourceId, displayName, channel.Snapshot);
+        channel.Registration = Register(new Source { Id = Identity(pluginGuid, sourceId), Name = displayName, Snapshot = channel.Snapshot }, host);
         return channel;
     }
     private static string Identity(string guid, string id)
@@ -61,15 +77,33 @@ public static class MceLogApi
         if (string.IsNullOrWhiteSpace(guid) || string.IsNullOrWhiteSpace(id) || guid.Length > 200 || id.Length > 100) throw new ArgumentException("A plugin GUID and source ID are required.");
         return guid + "/" + id;
     }
-    private static IDisposable Register(Source source)
+    private static void EnsureActive()
     {
+        if (!ManagerActivation.IsActive) throw new InvalidOperationException("The manager host is not active.");
+    }
+
+    private static IDisposable Register(Source source, bool host)
+    {
+        if (host ? !ManagerActivation.CanRegisterHost : !ManagerActivation.IsActive)
+            throw new InvalidOperationException("The manager host is not active.");
         lock (Gate) { if (Sources.Count >= 128) throw new InvalidOperationException("Too many log sources."); if (Sources.ContainsKey(source.Id)) throw new InvalidOperationException("Log source already registered: " + source.Id); Sources.Add(source.Id, source); }
         return new Registration(source);
     }
     internal static Source[] List() { lock (Gate) return Sources.Values.ToArray(); }
+    internal static Source? Resolve(string id)
+    {
+        lock (Gate) return Sources.TryGetValue(id, out var source) ? source : null;
+    }
+    internal static bool IsCurrent(Source source) => ReferenceEquals(source, Resolve(source.Id));
+    internal static void RequireCurrent(Source source)
+    {
+        if (!IsCurrent(source)) throw new InvalidOperationException("Log source changed. Select it again.");
+    }
     internal static MceLogRecord[] Read(Source source)
     {
+        if (!IsCurrent(source)) return Array.Empty<MceLogRecord>();
         var records = source.Snapshot?.Invoke() ?? Array.Empty<MceLogRecord>();
+        if (!IsCurrent(source)) return Array.Empty<MceLogRecord>();
         return records.Skip(Math.Max(0, records.Count - MaximumRecords)).Where(r => r != null).Select(r => r.Copy()).ToArray();
     }
     private sealed class Registration : IDisposable

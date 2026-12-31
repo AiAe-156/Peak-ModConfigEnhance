@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>12</LangVersion>
+    <Nullable>enable</Nullable>
+    <GameDir Condition="'$(GameDir)' == ''">$(MSBuildThisFileDirectory)..\..\..\..\</GameDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/ConfigLinkageCore.cs" Link="ConfigLinkageCore.cs" />
+    <Compile Include="../../src/ConfigLinkageRuntime.cs" Link="ConfigLinkageRuntime.cs" />
+    <Reference Include="BepInEx" HintPath="$(GameDir)BepInEx\core\BepInEx.dll" Private="false" />
+    <Reference Include="UnityEngine" HintPath="$(GameDir)PEAK_Data\Managed\UnityEngine.dll" Private="false" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(GameDir)PEAK_Data\Managed\UnityEngine.CoreModule.dll" Private="false" />
+  </ItemGroup>
+</Project>

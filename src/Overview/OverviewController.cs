@@ -38,8 +38,14 @@ internal static class OverviewController
     }
     private static void BuildSettings(Transform parent)
     {
-        // PEAKLib.UI 只在 MainMenuSettingsPage.Start 调设置菜单构建器；暂停菜单里的「设置」也是这个页面，所以局内同样有入口。
-        var page = parent.GetComponent<MainMenuSettingsPage>();
+        // 1.1.1（2026-11-25 修正，用户回报「跳转到快捷键设置页」在机场 ESC 菜单里点了没反应）：PEAKLib.UI 在两处调
+        // AddToSettingsMenus 的构建器——主菜单 MainMenuSettingsPage.Start，以及 PauseMenuMainPage.Start 之后对暂停菜单的
+        // 「SettingsPage」，那一页挂的是 PauseMenuSettingsMenuPage（与 MainMenuSettingsPage 都直接继承 UIPage，互不继承）。
+        // 原先只认主菜单那一页，暂停菜单里没建入口，OpenHotkeys 找不到入口就失败。两种都认。
+        // 位置：ModConfig 在两种设置页都建同名的「UI_MainMenuButton_MOD SETTINGS」（同父物体、(171,-230)、宽 220），
+        // 入口按它排在下方（PositionSettingsEntry），所以两种页面同一套布局，不会与它重叠。
+        UIPage? page = parent.GetComponent<MainMenuSettingsPage>();
+        if (page == null) page = parent.GetComponent<PauseMenuSettingsMenuPage>();
         if (!_running || page == null || parent.Find("MCE_OverviewSettingsEntry") != null) return;
         try
         {
@@ -470,8 +476,8 @@ internal sealed partial class OverviewPage : UIPage, IHaveParentPage
                 "编辑模式：拖动模组排序或换组，把分组标题拖到另一个分组标题上可挂到它下面。名称和简介随时双击即可修改。",
                 "編輯模式：拖動模組排序或換組，把分組標題拖到另一個分組標題上可掛到它下面。名稱和簡介隨時雙擊即可修改。"));
         editTip.Exit = () => _list?.HideExternalHint();
-        AttachToolHint(_groups.gameObject, () => Loc.T("Create, rename, colour, nest and delete display groups. Only overview.json is changed; no mod files are moved.",
-            "新建、改名、设置颜色、嵌套或删除显示用分组。只改 overview.json，不移动任何模组文件。", "新增、改名、設定顏色、巢狀或刪除顯示用分組。只改 overview.json，不移動任何模組檔案。"));
+        AttachToolHint(_groups.gameObject, () => Loc.T("Create, rename, colour, nest and delete display groups. Only this mod's own group files are changed; no mod files are moved.",
+            "新建、改名、设置颜色、嵌套或删除显示用分组。只改本模组自己的分组文件，不移动任何模组文件。", "新增、改名、設定顏色、巢狀或刪除顯示用分組。只改本模組自己的分組檔案，不移動任何模組檔案。"));
         yield return null;
         RefreshLayout();
         gameObject.AddComponent<TypingGuard.Driver>(); _bound = true;
@@ -515,14 +521,15 @@ internal sealed partial class OverviewPage : UIPage, IHaveParentPage
         return rows;
     }
     /// <summary>
-    /// 快捷键页的模组清单：从共用清单里只取本次已加载、实例在跑的插件（不含本模组自己），按显示名排序。
+    /// 快捷键页的模组清单：从共用清单里只取本次已加载、实例在跑的插件（1.1.1.a 起含本模组自己），按显示名排序。
     /// 与改用扫描结果前（OverviewMod.LoadedPlugins）同一集合、同一顺序；清单重扫或语言变了（显示名排序会变）才重算。
     /// </summary>
     private List<OverviewMod> HotkeyMods(ref List<OverviewMod>? cache, ref int version, ref int revision)
     {
         if (cache != null && version == _modsVersion && revision == Loc.TranslationRevision) return cache;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        cache = _mods.Where(m => m.Loaded && m.Guid != Plugin.PluginGuid && Chainloader.PluginInfos.TryGetValue(m.Guid, out var info) && info?.Instance != null && seen.Add(m.Guid))
+        // 1.1.1.a：不再排除本模组——它现在有自己的快捷键（双击开关日志窗口的键），要能在这页改、查重复。
+        cache = _mods.Where(m => m.Loaded && Chainloader.PluginInfos.TryGetValue(m.Guid, out var info) && info?.Instance != null && seen.Add(m.Guid))
             .OrderBy(m => OverviewLanguageBridge.GetDisplayName(m), StringComparer.CurrentCultureIgnoreCase).ToList();
         version = _modsVersion; revision = Loc.TranslationRevision;
         return cache;
@@ -583,7 +590,11 @@ internal sealed partial class OverviewPage : UIPage, IHaveParentPage
             OverviewCatalogue.InvalidateCaches();
             _repo.Reload(); RescanMods(); _listLoaded = false; _hotkeysStale = true;
         }
-        if (!_listLoaded) { _list?.Reload(); _listLoaded = true; _hotkeysStale = true; _listLanguage = Loc.TranslationRevision; }
+        if (!_listLoaded)
+        {
+            _list?.Reload(); _listLoaded = true; _hotkeysStale = true; _listLanguage = Loc.TranslationRevision;
+            _folderLayoutPending = true; // 1.1.1.a（2026-11-21）：真的重扫过才比对文件夹变动（IGMM 同位置）
+        }
         else if (_listLanguage != Loc.TranslationRevision) { _list?.Redraw(); _hotkeysStale = true; _listLanguage = Loc.TranslationRevision; }
         _inventoryVersion = inventory; _contentVersion = content;
         EnsureSelectedPage();
@@ -691,6 +702,7 @@ internal sealed partial class OverviewPage : UIPage, IHaveParentPage
         if (_tab == PageTab.Hotkeys) OpenHotkeysContent();
         RestoreFocus(returning);
         OfferSmartGroupingOnList(); // 第 8b 章（IGMM 同位置：OnPageEnter 末尾）
+        MaybeOfferFolderLayout(); // 1.1.1.a（2026-11-21）：plugins 文件夹变动提醒；有别的弹窗就留到下次
     }
     /// <summary>
     /// 第 5 章（二次审查）：内容载入（读所有模组的快捷键并重绘）出错时只写状态行，不让异常冒到切页 / 打开流程——

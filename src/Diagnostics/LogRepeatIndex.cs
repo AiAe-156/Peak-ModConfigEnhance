@@ -53,12 +53,17 @@ internal sealed class LogRepeatIndex
                 FoldText(ref hash, r.Epoch);
                 FoldNumber(ref hash, r.Sequence);
                 FoldNumber(ref hash, r.Time.Ticks);
+                FoldNumber(ref hash, r.Time.Offset.Ticks);
+                FoldNumber(ref hash, r.Fields?.Count ?? 0);
+                if (r.Fields != null)
+                    foreach (var field in r.Fields) { FoldText(ref hash, field.Key); FoldText(ref hash, field.Value); }
             }
             return records.Count + ":" + hash;
         }
     }
     private static void FoldText(ref ulong hash, string? text)
     {
+        FoldNumber(ref hash, text?.Length ?? -1);
         if (text == null) return;
         foreach (char c in text) { hash ^= c; hash *= 1099511628211UL; }
     }
@@ -72,27 +77,34 @@ internal sealed class LogRepeatIndex
         if (records.Count == 0) { Clear(); return; }
         string epoch = records[records.Count - 1].Epoch;
         if (_epoch != epoch) { Clear(); _epoch = epoch; }
+        var touched = new HashSet<Group>();
         foreach (var record in records)
         {
             string key = Key(record);
             if (_seen.TryGetValue(record.Sequence, out var previous))
             {
                 if (previous == key && _groups.TryGetValue(key, out var unchanged))
-                { unchanged.Members[record.Sequence] = record.Copy(); unchanged.Refresh(); continue; }
-                if (_groups.TryGetValue(previous, out var old)) { old.Members.Remove(record.Sequence); old.Refresh(); old.LatestOrder = old.Latest.Sequence; if (old.Count == 0) _groups.Remove(previous); }
+                { unchanged.Members[record.Sequence] = record.Copy(); touched.Add(unchanged); continue; }
+                if (_groups.TryGetValue(previous, out var old)) { old.Members.Remove(record.Sequence); touched.Add(old); if (old.ArchivedCount == 0 && old.Members.Count == 0) _groups.Remove(previous); }
             }
             _seen[record.Sequence] = key;
             if (!_groups.TryGetValue(key, out var group)) _groups.Add(key, group = new Group { Key = key, Order = ++_order });
-            group.Members[record.Sequence] = record.Copy(); group.LatestOrder = Math.Max(group.LatestOrder, record.Sequence); group.Refresh();
+            group.Members[record.Sequence] = record.Copy(); touched.Add(group);
         }
         long min = records.Min(r => r.Sequence);
         foreach (long sequence in _seen.Keys.Where(k => k < min).OrderBy(k => k).ToArray())
         {
             if (_groups.TryGetValue(_seen[sequence], out var group) && group.Members.TryGetValue(sequence, out var record))
             {
-                group.ArchivedFirst ??= record; group.ArchivedLatest = record; group.ArchivedCount++; group.Members.Remove(sequence); group.Refresh();
+                group.ArchivedFirst ??= record; group.ArchivedLatest = record; group.ArchivedCount++; group.Members.Remove(sequence); touched.Add(group);
             }
             _seen.Remove(sequence);
+        }
+        // SortedDictionary.LastOrDefault scans the group. Do that once per batch.
+        foreach (var group in touched)
+        {
+            group.Refresh();
+            group.LatestOrder = group.Latest.Sequence;
         }
         foreach (var group in _groups.Values.OrderBy(g => g.Order).Take(Math.Max(0, _groups.Count - MceLogApi.MaximumRecords)).ToArray()) _groups.Remove(group.Key);
     }

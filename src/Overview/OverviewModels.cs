@@ -23,6 +23,8 @@ internal sealed class OverviewState
     public List<OverviewModRule> mods = new();
     public List<string> customColors = new();
     public List<string> collapsedGroups = new();
+    /// <summary>1.1.1：各整合包上次带来的分组清单（包键 → 分组 ID），用来删掉作者已去掉的分组。见 <see cref="GroupFileStore"/>。</summary>
+    public Dictionary<string, List<string>> packGroups = new();
 }
 
 [Serializable]
@@ -37,6 +39,8 @@ internal sealed class OverviewGroup
     /// <summary>2.3.0: the group this one hangs under; "" = top level. At most <see cref="GroupTree.MaxDepth"/> levels;
     /// a missing parent, cycle or over-deep chain is read as top level. See <see cref="GroupTree"/>.</summary>
     public string parentId = "";
+    /// <summary>1.1.1：带来这个分组的整合包（包键）；玩家自己建的为空。只存在分组文件里。</summary>
+    public string pack = "";
 }
 
 /// <summary>1.1.0（MCE）：只留分组归属与组内顺序。别名 / 版本标签（整合包作者功能）、简介覆盖（MCE 的简介写语言文件）、

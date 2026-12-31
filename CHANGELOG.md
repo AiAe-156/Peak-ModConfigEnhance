@@ -1,5 +1,81 @@
 # 更新日志 / Changelog
 
+## 1.1.3
+
+### 中文
+
+#### 新增
+
+- 新增设置联动。已适配的模组可按用途分页，开启功能后，相关选项和高级参数会在下方展开。
+- 点击说明面板中的标签可跳转到关联设置。其他页面有变化时，侧栏会显示空心圆环，打开后可查看哪些选项出现、隐藏或改了值。
+- 支持为已适配的模组单独选择语言。
+- 切换预设后，相关设置会立即刷新，无需重新打开页面。
+- 翻译工具支持按模组区分同名词条，可导入译文、合并个人翻译文件、查看冲突或撤销整理。
+- 从概览点击齿轮可直接定位到对应模组。新建分组时会显示所属上级。
+- 打开日志窗口时自动定位到最新一条。
+- 滑块的调节精度会随数值范围变化，方便用手柄微调较小的数值。
+
+#### 修复
+
+- 修复了队友进出房间时，设置页或模组概览意外关闭的问题。
+- 修复了部分侧栏分组显示不全，以及用鼠标或手柄切换选项时提示音重复播放的问题。
+- 修复了部分兼容版本的 ModConfig 无法从概览跳转到设置页的问题。
+
+### English
+
+#### Added
+
+- Supported mods can group settings by task and reveal related options when a feature is enabled. Advanced controls appear alongside the settings they affect.
+- Select a tag in the description panel to jump to a related setting. A hollow ring in the sidebar marks pages with changes. Open one to see which settings appeared, disappeared or changed value.
+- Choose a language for each supported mod.
+- Applying a preset refreshes the affected settings without reopening the page.
+- Give the same term different translations in different mods. Import translations, merge personal files, review conflicts or undo a merge.
+- Select the gear in the overview to locate a mod in the sidebar. The new group dialog shows the parent group.
+- The log window opens at the latest entry.
+- Slider precision now adapts to the range, making small adjustments easier with a controller.
+
+#### Fixed
+
+- Fixed settings and the mod overview closing unexpectedly when players joined or left.
+- Fixed incomplete sidebar groups and menu sounds playing twice when moving between options with a mouse or controller.
+- Fixed the overview failing to open settings on some compatible versions of ModConfig.
+
+## 1.1.1 — 2026-11-25
+
+### 新增 / Added
+
+- **双击 ` 打开日志窗口**：任何场景快速按两次反引号键（数字 1 左边）开关日志窗口，打字时不触发；可在「4. 诊断」里关掉或改键。
+- **文件夹变动提醒**：在游戏外移动、改名或新建 `plugins` 里的文件夹后，模组概览会列出变动，由你勾选要同步的分组改动；不会自动套用，也不移动文件。整合包安装和更新带来的变化不提醒。
+- **整合包可附带手柄组合预设**，你自己录的组合优先。
+
+### 更改 / Changed
+
+- **整合包更新保留你的分组**：整合包更新只覆盖它自带的分组，你自己建的分组和放进去的模组保留。旧分组首次启动时自动转换。
+- **搜索支持拼音**：全拼、首字母、中文加拼音混输都能搜到；停止输入后才刷新，用输入法打字不再卡顿。
+- **日志导出面板重做**：居中对话框，显示保存位置和导出进度，可用手柄操作；附带信息里的个人路径遮得更彻底。
+- 「导出翻译」「查漏翻」显示各模组的条目统计；「查漏翻」也包括没有配置项的模组和已停用的模组。
+
+### 修复 / Fixed
+
+- 模组设置页「Everything」筛选下拉有时超出左栏。
+- 在游戏里改的模组名称和译文，不会再被整合包更新冲掉。
+- 整合包改名后不再出现两套分组，你放进去的模组和自建的分组都保留。
+- 游戏内暂停菜单的设置页没有「模组概览」入口，模组设置页的「跳转到快捷键设置页」点了没反应。
+
+---
+
+- Added: **double-tap ` to open the log window** anywhere (the key left of 1); it does nothing while you type. Turn it off or change the key under `4. Diagnostics`.
+- Added: **folder change notice**. After you move, rename or add folders under `plugins` outside the game, the overview lists the changes and lets you pick which group changes to apply; nothing is applied automatically and no file is moved. Changes from installing or updating a modpack are not reported.
+- Added: **modpacks can ship controller combo presets**; your own combos win.
+- Changed: **modpack updates keep your groups**. A pack update only overwrites the groups it ships; groups you created and the mods in them stay. Existing groups are converted on first launch.
+- Changed: **pinyin search** (full pinyin, initials, or mixed with Chinese); results refresh after you stop typing, so typing with an IME no longer stutters.
+- Changed: **redesigned log export panel**: a centred dialog showing the save location and progress, usable with a controller; personal paths in the attached information are masked more thoroughly.
+- Changed: **Export translations** and **Untranslated** show per-mod entry counts; **Untranslated** also covers mods without config entries and disabled mods.
+- Fixed: the **Everything** filter dropdown on the mod settings page could stick out past the sidebar.
+- Fixed: names and translations you change in the game are no longer wiped by a modpack update.
+- Fixed: renaming a modpack no longer leaves two sets of groups; your mods and your own groups are kept.
+- Fixed: the in-game pause menu's settings page had no **Mod overview** entry, so **Go to keybindings** on the mod settings page did nothing there.
+
 ## 1.1.0 — 2026-11-16
 
 ### 新增 / Added

@@ -525,9 +525,11 @@ internal static partial class ModConfigSidebarWidgets
     /// <summary>工具行句柄：前两排收进 <see cref="ToolbarRefs.Collapsible"/>，语言行独立容器 ——「隐藏本地化相关按钮」即时切换 = 容器 SetActive + 语言行上移。</summary>
     internal sealed class ToolbarRefs
     {
-        internal RectTransform Collapsible = null!;
+        internal RectTransform Collapsible = null!, Slider = null!, Arrow = null!;
+        internal Button Handle = null!;
+        internal Button[] Tools = null!;
+        internal CanvasGroup Body = null!;
         internal RectTransform LanguageRow = null!;
-        internal CheckBox? ExportSelectedBox;
     }
 
     /// <summary>容器不占绘制：只作排版与整体开关的挂点。</summary>
@@ -545,7 +547,7 @@ internal static partial class ModConfigSidebarWidgets
     }
 
     /// <summary>
-    /// 三格等分 300 宽：导出翻译（蓝）、查漏翻（绿）、「仅导出已选」开关（页签棕底 + 复选框）。
+    /// 工具区两排三列，按钮顺序与手柄导航一致。
     /// 前两排建在 Collapsible 容器里、语言行在自己的容器里，容器内一律 0 起相对坐标。
     /// </summary>
     /// <remarks>1.1.0（概览页第 8a 章，照 IGMM）：<paramref name="openGroups"/> 非空时第三行多一个「分组管理」方形钮。</remarks>
@@ -553,56 +555,26 @@ internal static partial class ModConfigSidebarWidgets
     {
         EnsureTerms();
         ToolbarRefs refs = new ToolbarRefs();
-        RectTransform collapsible = MakeRowContainer(page, "MCE_ToolbarCollapsible", left, top, width, ToolbarHeight * 2f + ToolbarRowGap);
-        refs.Collapsible = collapsible;
-
-        // 1.0.4：三格平分（原先前两格固定 92，「Selected only」英文放不下）；文字放不下时自动缩到 10 号
-        float third = Mathf.Floor((width - ToolbarGap * 2f) / 3f);
-        float x = 0f;
-        FitCaption(ModConfigTranslationExport.MakeToolbarButton(collapsible, "MCE_ExportTexts", false, x, 0f, third, ToolbarHeight).Text);
-        x += third + ToolbarGap;
-        FitCaption(ModConfigTranslationExport.MakeToolbarButton(collapsible, "MCE_ExportUntranslated", true, x, 0f, third, ToolbarHeight).Text);
-        x += third + ToolbarGap;
-
-        float toggleWidth = width - x;
-        GameObject row = new GameObject("MCE_ExportSelectedOnly", typeof(RectTransform), typeof(Image), typeof(Button));
-        RectTransform rect = (RectTransform)row.transform;
-        rect.SetParent(collapsible, false);
-        rect.anchorMin = new Vector2(0f, 1f);
-        rect.anchorMax = new Vector2(0f, 1f);
-        rect.pivot = new Vector2(0f, 1f);
-        rect.anchoredPosition = new Vector2(x, 0f);
-        rect.sizeDelta = new Vector2(toggleWidth, ToolbarHeight);
-        Image background = row.GetComponent<Image>();
-        background.color = ModConfigTreeLayoutPatch.TabBackground;
-        ModConfigPaperStyle.Apply(background, 8f);
-
-        CheckBox box = MakeCheckBox("Check", rect, new Vector2(4f, 0f), ExportSelectedOnly, value =>
-        {
-            ExportSelectedOnly = value;
-            exportSelectedChanged(value);
-        });
-
-        PeakText label = MenuAPI.CreateText("", "Label").ParentTo(rect);
-        label.SetLocalizationIndex(ExportSelectedKey);
-        RectTransform labelRect = label.GetComponent<RectTransform>();
-        labelRect.anchorMin = Vector2.zero;
-        labelRect.anchorMax = Vector2.one;
-        labelRect.offsetMin = new Vector2(CheckBoxSize + 10f, 0f);
-        labelRect.offsetMax = new Vector2(-3f, 0f);
-        StyleLabel(label.TextMesh, TextAlignmentOptions.MidlineLeft);
-
-        row.GetComponent<Button>().transition = Selectable.Transition.None;
-        row.GetComponent<Button>().onClick.AddListener(box.Toggle);
-        row.AddComponent<ThemeAsOption>();
-        row.AddComponent<TipTarget>().Key = "TIP_SELECTED_ONLY";
-        GamepadSupport.MarkSelectable(row, null, null); // 不在滚动区：只要焦点框
-
-        // 第二行：「显示原文 / 译文」「重载翻译」+「打开目录」
-        ModConfigTranslationExport.MakeXUnityButtons(collapsible, 0f, ToolbarHeight + ToolbarRowGap, width, ToolbarHeight, ToolbarGap);
-        // 第三行：语言文件下拉 + 刷新（独立容器，隐藏前两排时整体移到第一排的位置）
-        refs.LanguageRow = MakeLanguageRow(page, left, top + (ToolbarHeight + ToolbarRowGap) * 2f, width, ToolbarHeight, ToolbarGap, openGroups);
-        refs.ExportSelectedBox = box;
+        refs.Slider=MakeRowContainer(page,"MCE_TranslationFold",left,top,width,16f);
+        var bg=refs.Slider.gameObject.AddComponent<Image>();
+        ModConfigPaperStyle.Apply(bg,6);
+        TranslationToolbarPalette.Apply(bg,TranslationToolbarPalette.Part.Backdrop);
+        refs.Slider.gameObject.AddComponent<RectMask2D>();
+        refs.Handle=TranslationTools.ActionButton(refs.Slider,"",0,0,width,16,
+            ()=>Plugin.HideLocalizationButtons.Value=!Plugin.HideLocalizationButtons.Value);
+        refs.Handle.gameObject.AddComponent<TipTarget>().Key="TIP_TOOLS_FOLD";
+        // The entire rail is clickable. Keep the focus ring on the small center handle.
+        refs.Handle.GetComponent<Image>().color=Color.clear;
+        var grip=MakeRowContainer((RectTransform)refs.Handle.transform,"FoldGrip",(width-42)*.5f,1,42,14);
+        var fill=grip.gameObject.AddComponent<Image>();ApplyRounded(fill,5);
+        TranslationToolbarPalette.Apply(fill,TranslationToolbarPalette.Part.Handle);
+        fill.raycastTarget=false;
+        refs.Handle.targetGraphic=fill;
+        refs.Arrow=TranslationArrow.Draw(grip,true,11);
+        refs.Collapsible=MakeRowContainer(refs.Slider,"MCE_ToolbarCollapsible",0,16,width,ToolbarHeight*2+ToolbarRowGap);
+        refs.Body=refs.Collapsible.gameObject.AddComponent<CanvasGroup>();
+        refs.Tools=TranslationTools.Toolbar(page,refs.Collapsible,width,ToolbarHeight-2f,ToolbarGap,exportSelectedChanged);
+        refs.LanguageRow=MakeLanguageRow(page,left,top+16+(ToolbarHeight+ToolbarRowGap)*2,width,ToolbarHeight,ToolbarGap,openGroups);
         return refs;
     }
 
@@ -1294,7 +1266,6 @@ internal static partial class ModConfigSidebarWidgets
         internal GameObject? Header;
         internal TextMeshProUGUI? ExportCaption;
         internal TextMeshProUGUI? PinCaption;
-        internal CheckBox? ExportSelectedBox;
         internal ToolbarRefs? Toolbar;
         internal RectTransform? ScrollbarRect;
 
@@ -1334,6 +1305,14 @@ internal static partial class ModConfigSidebarWidgets
 
             RefreshColumns();
             _built = true;
+            // 1.1.2.a（同步 IGMM 2026-11-21）：页面还没显示：分组留到首次 OnEnable 再建（见 SidebarGroupDeferral），建页时不再同步读仓库。
+            // OnEnable 走 RefreshGroups(reorder: true)，内部就是下面同样的三步；本组件先于 SidebarCascade 挂上，
+            // 所以逐行出现读到的已是排好的顺序（原有的「过期就重建」也依赖这一点）。
+            if (!_groupDeferral.BuildNow(gameObject.activeInHierarchy))
+            {
+                return;
+            }
+
             RefreshGroups(reorder: false);
             ApplyPinOrder();
             ApplyGroupVisibility(null);
@@ -1447,6 +1426,11 @@ internal static partial class ModConfigSidebarWidgets
 
         private void Update()
         {
+            if (_fold>=0 && _fold!=_goal)
+            {
+                _fold=Mathf.MoveTowards(_fold,_goal,Time.unscaledDeltaTime/(_goal>0?.20f:.16f));
+                LayoutFold();
+            }
             if (_translationRevision != Loc.TranslationRevision)
             {
                 // 换语言、重载翻译、显示原文切换：模组行名按语言文件重画（行的身份仍是 row.name）
@@ -1561,11 +1545,23 @@ internal static partial class ModConfigSidebarWidgets
         {
             Plugin.HideLocalizationButtons.SettingChanged += OnToolbarOptionChanged;
             Plugin.SidebarSort.SettingChanged += OnSortChanged;
+            if (_built && _groupDeferral.TakePending())
+            {
+                RefreshGroups(reorder: true);
+            }
             // 1.1.0（概览页第 8a 章，照 IGMM）：分组数据、语言、设置表或插件数变了才重建分组标题，否则保留现有标题。
-            if (_built && (SidebarGroupStore.NeedsReload || _groupLanguageRevision != Loc.TranslationRevision ||
+            else if (_built && (SidebarGroupStore.NeedsReload || _groupLanguageRevision != Loc.TranslationRevision ||
                 _groupSettingsCount != (Menu?.settings?.Count() ?? -1) || _groupPluginsCount != BepInEx.Bootstrap.Chainloader.PluginInfos.Count))
             {
                 RefreshGroups(reorder: true);
+            }
+
+            // 1.1.2.a 实测修正（用户 2026-11-27：概览点「喷气滑翔翼」齿轮，左栏停在「1基础模组」一带，目标在底部「未分组」）：
+            // 分组改为首次显示才建后，跳转那一刻这里才插分组标题、重排兄弟顺序，布局要到本帧渲染前才重算；
+            // 紧接着选中目标行时 FocusScrollIntoView 读到的是旧坐标，滚一点就判为已在视野内。重建分组后立即重算布局。
+            if (Scroll != null && Scroll.content != null)
+            {
+                LayoutRebuilder.ForceRebuildLayoutImmediate(Scroll.content);
             }
         }
 
@@ -1578,7 +1574,7 @@ internal static partial class ModConfigSidebarWidgets
 
         private void OnToolbarOptionChanged(object? sender, EventArgs args)
         {
-            ApplyToolbarCollapsed();
+            ApplyToolbarCollapsed(true);
         }
 
         private void OnSortChanged(object? sender, EventArgs args)
@@ -1590,31 +1586,40 @@ internal static partial class ModConfigSidebarWidgets
         /// 隐藏 = 前两排容器 SetActive(false) + 语言行移到第一排 + 列表与滚动条顶边上移。
         /// 建行时同样走这条路：容器先按展开位置建好，这里统一收拢到当前选项值。
         /// </summary>
-        internal void ApplyToolbarCollapsed()
+        private float _fold=-1,_goal;
+        internal void ApplyToolbarCollapsed(bool animate=false)
         {
-            bool hide = Plugin.HideLocalizationButtons.Value;
-            if (Toolbar?.Collapsible != null && Toolbar.Collapsible.gameObject.activeSelf == hide)
-            {
-                Toolbar.Collapsible.gameObject.SetActive(!hide);
-            }
-
-            if (Toolbar?.LanguageRow != null)
-            {
-                Vector2 pos = Toolbar.LanguageRow.anchoredPosition;
-                pos.y = -(ModConfigTreeLayoutPatch.ToolbarTop + (hide ? 0f : (ToolbarHeight + ToolbarRowGap) * 2f));
-                Toolbar.LanguageRow.anchoredPosition = pos;
-            }
-
-            float rows = hide ? 1f : ToolbarRows;
-            float top = ModConfigTreeLayoutPatch.ToolbarTop + rows * ToolbarHeight + (rows - 1f) * ToolbarRowGap + 8f;
+            if(Toolbar?.Slider==null)return;
+            bool hide=Plugin.HideLocalizationButtons.Value;
+            _goal=hide?0f:1f;
+            var selected=EventSystem.current?.currentSelectedGameObject;
+            if(hide && selected!=null && selected.transform.IsChildOf(Toolbar.Collapsible))
+                EventSystem.current?.SetSelectedGameObject(Toolbar.Handle.gameObject);
+            if(!animate||_fold<0)_fold=_goal;
+            LayoutFold();
+            RefreshColumns();
+        }
+        private void LayoutFold()
+        {
+            if(Toolbar?.Slider==null)return;
+            float t=Mathf.SmoothStep(0,1,_fold);
+            float extra=2f*(ToolbarHeight+ToolbarRowGap)*t;
+            Toolbar.Slider.sizeDelta=new Vector2(Toolbar.Slider.sizeDelta.x,16f+extra);
+            Toolbar.Arrow.localRotation=Quaternion.Euler(0,0,180*(1-t));
+            Toolbar.Collapsible.gameObject.SetActive(_fold>0);
+            Toolbar.Body.alpha=t;
+            bool ready=_fold==1f && _goal==1f;
+            if(Toolbar.Body.interactable!=ready)GetComponent<GamepadSupport.NavChain>()?.InvalidateHeader();
+            Toolbar.Body.blocksRaycasts=Toolbar.Body.interactable=ready;
+            float y=ModConfigTreeLayoutPatch.ToolbarTop+16f+extra+4f;
+            Toolbar.LanguageRow.anchoredPosition=new Vector2(Toolbar.LanguageRow.anchoredPosition.x,-y);
+            float top=y+ToolbarHeight+8f;
             RectTransform list = (RectTransform)transform;
             list.offsetMax = new Vector2(list.offsetMax.x, -top);
             if (ScrollbarRect != null)
             {
                 ScrollbarRect.offsetMax = new Vector2(ScrollbarRect.offsetMax.x, -top);
             }
-
-            RefreshColumns();
         }
 
         /// <summary>导出列随「仅导出已选」显示/隐藏（隐藏本地化按钮时强制收掉）；隐藏时置顶列左移、文字跟着左移，不留空档。</summary>
@@ -1634,7 +1639,7 @@ internal static partial class ModConfigSidebarWidgets
                 if (widgets.Text != null)
                 {
                     Vector4 margin = widgets.Text.margin;
-                    margin.x = indent;
+                    margin.x = indent + MemberTextIndent(widgets);
                     widgets.Text.margin = margin;
                 }
             }
@@ -1807,7 +1812,9 @@ internal static partial class ModConfigSidebarWidgets
             return;
         }
 
-        float height = button.RectTransform.sizeDelta.y;
+        // 1.1.2.a（同步 IGMM）：Stretch-layout buttons have sizeDelta.y == 0 even when their visible height is nonzero.
+        // Use the resolved rectangle so settings-page entries receive the same fit as fixed-size buttons.
+        float height = button.RectTransform.rect.height;
         if (height <= 0f)
         {
             return;

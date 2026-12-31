@@ -175,6 +175,7 @@ internal static class ModConfigDescriptionPanel
         panel.Description = description;
         panel.Meta = meta;
         panel.Background = background;
+        panel.Strip = LinkageStrip.Create(panel);
         Current = panel;
     }
 
@@ -213,7 +214,20 @@ internal static class ModConfigDescriptionPanel
         internal TextMeshProUGUI? Meta;
         internal Image? Background;
 
+        internal LinkageStrip? Strip;
         private SettingsUICell? _shownCell;
+        private int _revision;
+        internal void ExplainHidden(IBepInExProperty property)
+        {
+            _shownCell=null;
+            _holdNotice=true;
+            _noticeHovered=FindHoveredCell();
+            _noticeFocused=FindFocusedCell();
+            _noticeParts=null;
+            SetTexts(LinkageLanguage.Name(property.ConfigBase),
+                LinkageLanguage.Words(property.ConfigBase,"Hidden by the current settings. Select a controlling option below.",
+                "此项在当前设置下隐藏。可从下方定位控制项。","此項在目前設定下隱藏。可從下方定位控制項。"),FormatHeader(property), source: property);
+        }
         private SettingsUICell? _referenceCell;
         private Image? _referenceImage;
         private bool _fitLogged;
@@ -246,7 +260,7 @@ internal static class ModConfigDescriptionPanel
 
             string name = mod.category ?? "";
             string version = "";
-            string location = "";
+            string location = "", guid = "";
             if (Menu?.settings != null)
             {
                 foreach (IBepInExProperty item in Menu.settings)
@@ -254,14 +268,17 @@ internal static class ModConfigDescriptionPanel
                     if (!string.Equals(item.GetCategory(), name, StringComparison.Ordinal)) continue;
                     version = item.Pluginfo?.Metadata?.Version?.ToString() ?? "";
                     location = item.Pluginfo?.Location ?? "";
+                    guid = item.Pluginfo?.Metadata?.GUID ?? "";
                     break;
                 }
             }
 
-            string category = section?.category is { Length: > 0 } sectionName ? Loc.TranslateExternal(sectionName) : Loc.T("All", "全部", "全部");
+            string category = Menu != null && section?.category is { Length: > 0 } sectionName
+                ? LinkageLanguage.Section(Menu, sectionName) : Loc.T("All", "全部", "全部");
             string categoryText = Loc.T("Category: ", "当前子分类：", "目前子分類：") + category;
             string rawDescription = ReadModDescription(location, showFallback: false);
-            string description = rawDescription.Length == 0 ? ReadModDescription(location) : Loc.TranslateExternal(rawDescription);
+            string description = Overview.OverviewLanguageBridge.GetDescription(guid,rawDescription);
+            if(description.Length==0)description=ReadModDescription(location);
             ShowNotice(description);
             // 模组名与介绍按语言文件显示（整句精确 → 正则 → 原文）。
             SetTexts(Loc.TranslateModName(name), description, JoinMeta(version.Length == 0 ? "" : "v" + version, categoryText));
@@ -435,8 +452,11 @@ internal static class ModConfigDescriptionPanel
                 ShowOverview(shownMod, shownSection);
             }
 
-            SettingsUICell? mouseCell = FindHoveredCell();
-            SettingsUICell? focusedCell = FindFocusedCell();
+            bool dirty = _revision != ConfigLinkagePage.Revision;
+            if (!dirty && Strip?.HoldsPointer == true) return;
+            _revision = ConfigLinkagePage.Revision;
+            SettingsUICell? mouseCell = GamepadSupport.IsGamepad ? null : FindHoveredCell();
+            SettingsUICell? focusedCell = GamepadSupport.IsGamepad || _shownCell == null ? FindFocusedCell() : null;
             if (_holdNotice)
             {
                 // 留下完整加载结果供阅读；旧手柄焦点不能在下一帧把它顶掉。
@@ -453,7 +473,8 @@ internal static class ModConfigDescriptionPanel
             }
 
             SettingsUICell? hovered = mouseCell ?? focusedCell;
-            if (hovered == null || hovered == _shownCell)
+            if (dirty && hovered == null && _shownCell != null && _shownCell.gameObject.activeInHierarchy) hovered=_shownCell;
+            if (hovered == null || hovered == _shownCell && !dirty)
             {
                 return;
             }
@@ -471,8 +492,10 @@ internal static class ModConfigDescriptionPanel
             }
 
             string optionName = hovered.m_text != null ? hovered.m_text.text : "";
-            SetTexts(FormatHeader(property), Loc.TranslateExternal(FormatDescription(property.ConfigBase)),
-                JoinMeta(FormatVersion(property), optionName, FormatMeta(property.ConfigBase)));
+            bool adapted = LinkageLanguage.Adapted(property.ConfigBase);
+            var description = FormatDescription(property.ConfigBase);
+            SetTexts(adapted ? optionName : FormatHeader(property),description,
+                JoinMeta(FormatVersion(property), adapted ? FormatHeader(property) : optionName, FormatMeta(property.ConfigBase)), source: property);
         }
 
         private void LateUpdate()
@@ -594,8 +617,9 @@ internal static class ModConfigDescriptionPanel
             return best;
         }
 
-        private void SetTexts(string title, string description, string meta, bool rich = false)
+        private void SetTexts(string title, string description, string meta, bool rich = false, IBepInExProperty? source = null)
         {
+            Strip?.Bind(source);
             if (Title != null)
             {
                 Title.text = title;
@@ -617,7 +641,7 @@ internal static class ModConfigDescriptionPanel
 
             if (Scroll != null)
             {
-                Canvas.ForceUpdateCanvases();
+                if (Content != null) LayoutRebuilder.ForceRebuildLayoutImmediate(Content);
                 Scroll.verticalNormalizedPosition = 1f;
             }
         }
@@ -637,6 +661,7 @@ internal static class ModConfigDescriptionPanel
             }
 
             Vector2 mouse = Input.mousePosition;
+            if (RectTransformUtility.RectangleContainsScreenPoint((RectTransform)transform,mouse,eventCamera)) return null;
             foreach (SettingsUICell cell in Menu.m_spawnedCells)
             {
                 if (cell == null || !cell.gameObject.activeInHierarchy)
@@ -741,22 +766,18 @@ internal static class ModConfigDescriptionPanel
 
     internal static string FormatDescription(ConfigEntryBase entry)
     {
-        string? text = entry.Description?.Description;
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            return "";
-        }
-
-        return text!.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
+        string original=entry.Description?.Description ?? "";
+        string text=LinkageLanguage.Text(entry,"Description",original).Replace("\r\n","\n").Replace('\r','\n').Trim();
+        return Loc.ForEntry(entry,original,LinkageLanguage.Adapted(entry) ? text : Loc.TranslateExternal(text));
     }
 
     internal static string FormatMeta(ConfigEntryBase entry)
     {
         StringBuilder sb = new StringBuilder();
-        string? defaultText = FormatValue(entry.DefaultValue, entry.SettingType);
+        string? defaultText = entry.DefaultValue is bool flag && LinkageLanguage.Adapted(entry) ? flag.ToString() : FormatValue(entry.DefaultValue, entry.SettingType);
         if (defaultText != null)
         {
-            sb.Append(Loc.Get("META_DEFAULT")).Append(": ").Append(defaultText);
+            sb.Append(LinkageLanguage.Meta(entry,"META_DEFAULT")).Append(": ").Append(LinkageLanguage.Option(entry,defaultText));
         }
 
         AcceptableValueBase? acceptable = entry.Description?.AcceptableValues;
@@ -767,7 +788,7 @@ internal static class ModConfigDescriptionPanel
             {
                 object? min = type.GetProperty("MinValue")?.GetValue(acceptable);
                 object? max = type.GetProperty("MaxValue")?.GetValue(acceptable);
-                Separator(sb).Append(Loc.Get("META_RANGE")).Append(": ")
+                Separator(sb).Append(LinkageLanguage.Meta(entry,"META_RANGE")).Append(": ")
                     .Append(FormatValue(min, entry.SettingType)).Append(" ~ ").Append(FormatValue(max, entry.SettingType));
             }
             else if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(AcceptableValueList<>))
@@ -777,16 +798,17 @@ internal static class ModConfigDescriptionPanel
                     List<string> items = new List<string>();
                     foreach (object? value in values)
                     {
-                        items.Add(FormatValue(value, entry.SettingType) ?? "");
+                        items.Add(LinkageLanguage.Option(entry,FormatValue(value, entry.SettingType) ?? ""));
                     }
 
-                    Separator(sb).Append(Loc.Get("META_OPTIONS")).Append(": ").Append(string.Join(" / ", items));
+                    Separator(sb).Append(LinkageLanguage.Meta(entry,"META_OPTIONS")).Append(": ").Append(string.Join(" / ", items));
                 }
             }
         }
         else if (entry.SettingType.IsEnum && entry.SettingType != typeof(KeyCode))
         {
-            Separator(sb).Append(Loc.Get("META_OPTIONS")).Append(": ").Append(string.Join(" / ", Enum.GetNames(entry.SettingType)));
+            Separator(sb).Append(LinkageLanguage.Meta(entry,"META_OPTIONS")).Append(": ").Append(string.Join(" / ",
+                Array.ConvertAll(Enum.GetNames(entry.SettingType), name => LinkageLanguage.Option(entry,name))));
         }
 
         return sb.ToString();

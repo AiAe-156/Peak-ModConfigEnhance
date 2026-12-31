@@ -252,6 +252,7 @@ internal static class GamepadSupport
             chain.Page = page;
             chain.Content = listScroll.content;
             chain.Sidebar = true;
+            chain._sidebarController = listScroll.GetComponent<ModConfigSidebarWidgets.SidebarController>();
 
             NavChain optionsChain = menu.Content.gameObject.AddComponent<NavChain>();
             optionsChain.Page = page;
@@ -337,13 +338,13 @@ internal static class GamepadSupport
         foreach (Selectable selectable in cell.m_settingsContentParent.GetComponentsInChildren<Selectable>(true))
         {
             // 下拉展开项的 Toggle、滚动条不归我们滚
-            if (selectable is Toggle or Scrollbar)
+            if (selectable is Scrollbar || (selectable is Toggle && selectable.GetComponentInParent<TMP_Dropdown>() != null))
             {
                 continue;
             }
 
             MarkSelectable(selectable.gameObject, scroll, (RectTransform)cell.transform);
-            if (selectable is Slider)
+            if (selectable is Slider && selectable.GetComponent<SliderGate>() == null)
             {
                 selectable.gameObject.AddComponent<SliderGate>();
             }
@@ -400,15 +401,7 @@ internal static class GamepadSupport
         {
             // 已选中的行再按 A：分区展开了 → 焦点落到第一分区行；没展开 → 直接进右栏
             focus.LastSubmittedModRow = null;
-            GameObject? firstSection = FirstActiveSectionRow(focus.Menu);
-            if (firstSection != null)
-            {
-                EventSystem.current?.SetSelectedGameObject(firstSection);
-            }
-            else
-            {
-                focus.EnterOptions();
-            }
+            focus.PendingDrill = button;
         }
         else
         {
@@ -515,6 +508,11 @@ internal static class GamepadSupport
                 harmony.Patch(inputUpdate, postfix: new HarmonyMethod(typeof(GamepadSupport), nameof(InputHandlerUpdatePostfix)));
             else
                 Plugin.Log.LogWarning("[手柄] 找不到 InputHandler.Update，最后输入设备跟踪未挂载。");
+            // 1.1.2.a（同步 IGMM 0.0.2；用户：聚焦框扫过一些原版按钮时，我们的音效和原版悬停音效叠在一起）：记下原版悬停音效实际播放的帧，
+            // FocusMoveSound 在同帧收尾时据此决定这一声由谁负责。挂不上只少了去重，不影响其它功能。
+            TryPostfix(harmony, AccessTools.Method(typeof(NicksButtonSFX), "OnPointerEnter"), nameof(NativeButtonHoverPostfix));
+            TryPostfix(harmony, AccessTools.Method(typeof(NicksButtonSFX), "OnSelect"), nameof(NativeButtonHoverPostfix));
+            TryPostfix(harmony, AccessTools.Method(typeof(CustomOptionBase), "Hover", Type.EmptyTypes), nameof(NativeOptionHoverPostfix));
             InputTicker.Ensure();
         }
         catch (Exception ex)
@@ -582,6 +580,23 @@ internal static class GamepadSupport
         {
             Plugin.Log.LogWarning($"[手柄] 补丁挂载失败: {ex.Message}");
         }
+    }
+
+    private static void TryPostfix(Harmony harmony, MethodInfo? target, string postfix)
+    {
+        if (target == null) { Plugin.Log.LogWarning($"[焦点音效] 找不到原版悬停音效方法（{postfix}），音效去重对这类控件不可用。"); return; }
+        try { harmony.Patch(target, postfix: new HarmonyMethod(typeof(GamepadSupport), postfix)); }
+        catch (Exception ex) { Plugin.Log.LogWarning($"[焦点音效] 挂载 {target.DeclaringType?.Name}.{target.Name} 失败: {ex.Message}"); }
+    }
+
+    // 原版悬停音效只在 sfxHover 非空时真正出声（PlaySFX 遇空直接返回），所以只记这种。
+    private static void NativeButtonHoverPostfix(NicksButtonSFX __instance)
+    {
+        if (__instance != null && __instance.sfxHover != null) FocusMoveSound.NativeHoverPlayed(__instance.gameObject);
+    }
+    private static void NativeOptionHoverPostfix(CustomOptionBase __instance)
+    {
+        if (__instance != null && __instance.sfxHover != null) FocusMoveSound.NativeHoverPlayed(__instance.gameObject);
     }
 
     private const float BindHoldSeconds = 1f;
@@ -692,7 +707,24 @@ internal static class GamepadSupport
             return !(horizontal && NavAction != null);
         }
 
-        // 未激活：纯导航（绕过 Slider.FindSelectableOnXxx 的同轴 null 屏蔽，直接按方向找）
+        // 设置页按行导航，空间搜索会跳过横跨整行的分组标题。
+        Navigation navigation = __instance.navigation;
+        if (navigation.mode == Navigation.Mode.Explicit)
+        {
+            Selectable? target = eventData.moveDir switch
+            {
+                MoveDirection.Up => navigation.selectOnUp,
+                MoveDirection.Down => navigation.selectOnDown,
+                MoveDirection.Left => navigation.selectOnLeft,
+                MoveDirection.Right => navigation.selectOnRight,
+                _ => null,
+            };
+            if (target != null && target.IsActive() && target.IsInteractable())
+                EventSystem.current?.SetSelectedGameObject(target.gameObject);
+            return false;
+        }
+
+        // 其他滑块沿用空间导航。
         Vector3 dir = eventData.moveDir switch
         {
             MoveDirection.Left => Vector3.left,
@@ -742,7 +774,7 @@ internal static class GamepadSupport
 
         __result = __instance.wholeNumbers
             ? Mathf.Max(1f, Mathf.Round(range * 0.005f))
-            : Mathf.Min(__result, range * 0.005f);
+            : ModFloatDisplayPatch.Step(__instance, Mathf.Min(__result, range * 0.005f));
     }
 
     /// <summary>
@@ -759,7 +791,7 @@ internal static class GamepadSupport
             return true;
         }
 
-        if (ConsumeTypingBack()) { __result = (__instance, NoopTransistion.Shared); return false; } // B only left a text box
+        if (ConsumeTypingBack() || Overview.WindowPopover.TryCloseTop()) { __result = (__instance, NoopTransistion.Shared); return false; } // B only left a text box
         PanelFocus? focus = __instance.GetComponent<PanelFocus>();
         if (focus == null)
         {
@@ -804,6 +836,7 @@ internal static class GamepadSupport
 
         /// <summary>上一次按过 A 的模组行：同一行再按 A 视为「往下钻」。</summary>
         internal ModdedTABSButton? LastSubmittedModRow;
+        internal ModdedTABSButton? PendingDrill;
 
         private UIPageHandler? _handler;
         private GameObject? _lastSidebar;
@@ -817,10 +850,17 @@ internal static class GamepadSupport
         private void OnDisable()
         {
             GamepadIntent.Release(this);
+            if (JoinSettingsGuard.DeferClose(Page, ResetPanelFocus)) return;
+            ResetPanelFocus();
+        }
+
+        private void ResetPanelFocus()
+        {
             InOptions = false;
             _lastSidebar = null;
             _lastOptions = null;
             LastSubmittedModRow = null;
+            PendingDrill = null;
         }
 
         private void Update()
@@ -864,8 +904,25 @@ internal static class GamepadSupport
             }
 
             GameObject? selected = system.currentSelectedGameObject;
+            // The native tab click can rebuild its section buttons during submission.
+            if (PendingDrill != null)
+            {
+                var row = PendingDrill;
+                PendingDrill = null;
+                if (!InOptions && selected == row.gameObject && Menu.ModTabs.selectedButton == row)
+                {
+                    var first = FirstActiveSectionRow(Menu);
+                    if (first != null) system.SetSelectedGameObject(first);
+                    else EnterOptions();
+                    return;
+                }
+            }
             bool valid = IsValid(selected);
             bool inOptions = IsInOptions(selected);
+            if (InOptions && inOptions && selected != null && selected.GetComponentInParent<SettingsUICell>() != null &&
+                Gamepad.current != null && Gamepad.current.buttonNorth.wasPressedThisFrame &&
+                !AnyDropdownOpen(Menu.transform) && CaptureService()?.IsCapturing != true &&
+                ModConfigDescriptionPanel.Current?.Strip?.Enter(selected) == true) return;
 
             if (InOptions)
             {
@@ -917,6 +974,7 @@ internal static class GamepadSupport
                 return false;
             }
 
+            if (ModConfigDescriptionPanel.Current?.Strip?.Back() == true) return true;
             // 捕获中：B 只取消捕获不退页（上游的 pauseAction 不认手柄 B，取消权在我们手里）
             InputBindingCaptureService? capture = CaptureService();
             if (capture != null && capture.IsCapturing)
@@ -1002,7 +1060,7 @@ internal static class GamepadSupport
         private bool IsInOptions(GameObject? go)
         {
             return go != null && Menu != null && Menu.Content != null
-                && go.transform.IsGrandChildOf(Menu.Content);
+                && (go.transform.IsGrandChildOf(Menu.Content) || go.GetComponentInParent<LinkageStrip>() != null);
         }
 
         /// <summary>右栏默认/回退项：上一个仍有效的右栏选中 → 第一个选项单元格的可交互件 → 空则退回左栏。</summary>
@@ -1083,6 +1141,8 @@ internal static class GamepadSupport
                 return null;
             }
 
+            GameObject? target = ConfigLinkagePage.FirstGroupButton(Menu);
+            int first = target != null ? target.transform.parent.GetSiblingIndex() : int.MaxValue;
             foreach (SettingsUICell cell in Menu.m_spawnedCells)
             {
                 if (cell == null || !cell.gameObject.activeInHierarchy)
@@ -1099,13 +1159,15 @@ internal static class GamepadSupport
                 }
 
                 Selectable? component = selectable.GetComponent<Selectable>();
-                if (component != null && component.IsInteractable())
+                int position = cell.transform.GetSiblingIndex();
+                if (component != null && component.IsInteractable() && position < first)
                 {
-                    return selectable;
+                    target = selectable;
+                    first = position;
                 }
             }
 
-            return null;
+            return target;
         }
     }
 
@@ -1141,7 +1203,6 @@ internal static class GamepadSupport
         {
             internal readonly List<Selectable> Items = new List<Selectable>();   // y 倒序（上→下）
             internal float MeanX;
-            internal int Col;                                                   // 全局列号（跨行对齐用）
         }
 
         private void Awake()
@@ -1215,6 +1276,7 @@ internal static class GamepadSupport
 
             if (lines.Count == 0)
             {
+                if (Sidebar) LinkHeader(null);
                 return;
             }
 
@@ -1242,35 +1304,7 @@ internal static class GamepadSupport
                 }
             }
 
-            // 3. 跨行对齐：逐行把格并进最近的全局列（首见均值作列锚点）
-            List<float> columnAnchors = new List<float>();
-            foreach (Line line in lines)
-            {
-                foreach (Group g in line.Groups)
-                {
-                    int col = -1;
-                    float best = float.MaxValue;
-                    for (int c = 0; c < columnAnchors.Count; c++)
-                    {
-                        float d = Mathf.Abs(columnAnchors[c] - g.MeanX);
-                        if (d <= ColumnTolerance && d < best)
-                        {
-                            best = d;
-                            col = c;
-                        }
-                    }
-
-                    if (col < 0)
-                    {
-                        col = columnAnchors.Count;
-                        columnAnchors.Add(g.MeanX);
-                    }
-
-                    g.Col = col;
-                }
-            }
-
-            // 4. 赋链：格内上下 = 同列堆叠项（默认↔清空）；出格到相邻行的同列/最近列；左右 = 同行相邻格
+            // Match columns by their actual screen positions, even on indented rows.
             Selectable? searchField = Sidebar ? FindSearchField() : null;
             if (Sidebar && lines[0].Groups.Count > 0)
             {
@@ -1289,9 +1323,9 @@ internal static class GamepadSupport
                         Navigation nav = s.navigation;
                         nav.mode = Navigation.Mode.Explicit;
                         nav.selectOnUp = si > 0 ? g.Items[si - 1]
-                            : i > 0 ? NearestInLine(lines[i - 1], g.Col, y) : searchField;
+                            : i > 0 ? AdjacentControl(lines[i - 1], g.MeanX, y, s) : searchField;
                         nav.selectOnDown = si < g.Items.Count - 1 ? g.Items[si + 1]
-                            : i < lines.Count - 1 ? NearestInLine(lines[i + 1], g.Col, y) : null;
+                            : i < lines.Count - 1 ? AdjacentControl(lines[i + 1], g.MeanX, y, s) : null;
                         nav.selectOnLeft = gi > 0 ? NearestInGroup(line.Groups[gi - 1], y) : null;
                         nav.selectOnRight = gi < line.Groups.Count - 1 ? NearestInGroup(line.Groups[gi + 1], y) : null;
                         s.navigation = nav;
@@ -1300,21 +1334,30 @@ internal static class GamepadSupport
             }
         }
 
-        /// <summary>下一可见行里的目标：同列优先、最近列兜底，列内取 y 最近项。</summary>
-        private static Selectable? NearestInLine(Line line, int col, float y)
+        private static Selectable? AdjacentControl(Line line, float x, float y, Selectable source)
         {
-            Group? best = null;
-            int bestDist = int.MaxValue;
-            foreach (Group g in line.Groups)
+            // A group heading spans the row. Its centre cannot identify a value column.
+            if (source.name == "LinkageHeading")
             {
-                int d = Mathf.Abs(g.Col - col);
-                if (d < bestDist || (d == bestDist && g.Col < (best != null ? best.Col : int.MaxValue)))
+                var cell = line.Items[0].GetComponentInParent<SettingsUICell>();
+                if (cell != null && PanelFocus.ValueControl(cell) is GameObject value)
                 {
-                    best = g;
-                    bestDist = d;
+                    var control = value.GetComponent<Selectable>();
+                    if (line.Items.Contains(control)) return control;
                 }
             }
 
+            Group? best = null;
+            float bestDistance = float.MaxValue;
+            foreach (Group group in line.Groups)
+            {
+                float distance = Mathf.Abs(group.MeanX - x);
+                if (distance < bestDistance)
+                {
+                    best = group;
+                    bestDistance = distance;
+                }
+            }
             return best != null ? NearestInGroup(best, y) : null;
         }
 
@@ -1379,6 +1422,8 @@ internal static class GamepadSupport
 
         private List<Selectable> _header = new List<Selectable>();
         private float _headerAt = -10f;
+        internal ModConfigSidebarWidgets.SidebarController? _sidebarController;
+        internal void InvalidateHeader() => _headerAt = -10f;
         private static readonly Vector3[] HeaderCorners = new Vector3[4];
 
         /// <summary>
@@ -1387,9 +1432,9 @@ internal static class GamepadSupport
         /// 现在页头所有控件（不在任何滚动区里的）按位置互连：左右走同一排，上下走相邻一排里最近的；最下一排再按下 = 侧栏第一项。
         /// 页头控件每 0.5 秒重收一次（避免每帧遍历整页）。
         /// </summary>
-        private void LinkHeader(Selectable firstSidebar)
+        private void LinkHeader(Selectable? firstSidebar)
         {
-            if (Page == null) return;
+            if (Page == null || Overlaid()) return;
             if (Time.unscaledTime - _headerAt > 0.5f)
             {
                 _headerAt = Time.unscaledTime;
@@ -1453,6 +1498,30 @@ internal static class GamepadSupport
                 nav.selectOnDown = Pick(0, -1) ?? firstSidebar;
                 item.S.navigation = nav;
             }
+            // Keep the lower edge connected to the language controls by geometry.
+            if (_sidebarController != null && _sidebarController.Toolbar is { } toolbar)
+                LinkTranslationTools(toolbar.Handle, toolbar.Tools);
+        }
+
+        internal static void LinkTranslationTools(Button handle, Button[] tools)
+        {
+            if (handle == null || !handle.IsInteractable() || tools.Length != 6) return;
+            foreach (var tool in tools)
+                if (tool == null || !tool.IsActive() || !tool.IsInteractable()) return;
+            var rail = handle.navigation;
+            rail.mode = Navigation.Mode.Explicit;
+            rail.selectOnDown = tools[1];
+            handle.navigation = rail;
+            for (int i = 0; i < tools.Length; i++)
+            {
+                var nav = tools[i].navigation;
+                nav.mode = Navigation.Mode.Explicit;
+                nav.selectOnLeft = i % 3 == 0 ? null : tools[i - 1];
+                nav.selectOnRight = i % 3 == 2 ? null : tools[i + 1];
+                nav.selectOnUp = i < 3 ? handle : tools[i - 3];
+                if (i < 3) nav.selectOnDown = tools[i + 3];
+                tools[i].navigation = nav;
+            }
         }
 
         private Selectable? FindSearchField()
@@ -1475,6 +1544,10 @@ internal static class GamepadSupport
         internal RectTransform? Target;
 
         private bool _scrolling;
+        // 1.1.2.a 实测修正（2026-11-27，跳转后左栏没滚到目标行）：选中后头几帧布局可能还在变（分组标题刚插入、置顶重排），
+        // 这几帧里不因「已在视野内 / 装得下 / 已到位」就收手，继续按当前矩形追。
+        private int _settleUntil;
+        private const int SettleFrames = 3;
         private static readonly Vector3[] Corners = new Vector3[4];
 
         public void OnSelect(BaseEventData eventData)
@@ -1482,27 +1555,76 @@ internal static class GamepadSupport
             if (IsGamepad)
             {
                 _scrolling = true;
+                _settleUntil = Time.frameCount + SettleFrames;
             }
+        }
+
+        private bool Settling => Time.frameCount < _settleUntil;
+
+        // 1.1.2.a 实测修正（2026-11-27）：齿轮跳转到某模组时不分输入设备都要把这一行滚进视野（键鼠态原来没人滚，左栏停在上次的位置）。
+        private bool _forced;
+
+        /// <summary>立即开始把本行滚进视野，键鼠态也滚（只滚这一次，到位或几帧后自动停）。</summary>
+        internal void Follow()
+        {
+            _scrolling = true;
+            _forced = true;
+            _settleUntil = Time.frameCount + SettleFrames;
         }
 
         private void OnDisable()
         {
             _scrolling = false;
+            _forced = false;
         }
 
         private void Update()
         {
             if (!_scrolling)
             {
+                _forced = false;
                 return;
             }
 
-            if (!IsGamepad || Scroll == null || Scroll.content == null)
+            if ((!IsGamepad && !_forced) || Scroll == null || Scroll.content == null)
             {
                 _scrolling = false;
+                _forced = false;
                 return;
             }
 
+            if (!TryDesired(out float position))
+            {
+                if (!Settling) _scrolling = false; // 装得下或已在视野内
+                return;
+            }
+
+            float next = Mathf.MoveTowards(Scroll.verticalNormalizedPosition, position, Time.unscaledDeltaTime * 10f);
+            Scroll.verticalNormalizedPosition = next;
+            if (Mathf.Approximately(next, position) && !Settling)
+            {
+                _scrolling = false;
+            }
+        }
+
+        /// <summary>
+        /// 1.1.2.a 实测修正（用户 2026-11-27：跳到底部的模组后，左栏逐行出现仍从最顶上开始）：立刻（不缓动）把本行滚进视野。
+        /// 齿轮跳转在页面打开的同一帧调用，随后让 <see cref="SidebarCascade"/> 按新位置重定起点。
+        /// </summary>
+        internal void SnapIntoView()
+        {
+            if (Scroll == null || Scroll.content == null) return;
+            Canvas.ForceUpdateCanvases();
+            if (!TryDesired(out float position)) return;
+            Scroll.StopMovement();
+            Scroll.verticalNormalizedPosition = position;
+        }
+
+        /// <summary>本行要进视野时滚动条该在的位置；装得下或已在视野内返回 false。</summary>
+        private bool TryDesired(out float position)
+        {
+            position = 0f;
+            if (Scroll == null || Scroll.content == null) return false;
             RectTransform viewport = Scroll.viewport != null ? Scroll.viewport : (RectTransform)Scroll.transform;
             RectTransform target = Target != null ? Target : (RectTransform)transform;
 
@@ -1513,12 +1635,11 @@ internal static class GamepadSupport
             float scrollable = contentTop - contentBottom - (viewTop - viewBottom);
             if (scrollable <= 0.5f)
             {
-                _scrolling = false; // 装得下，不用滚
-                return;
+                return false; // 装得下，不用滚
             }
 
             // verticalNormalizedPosition 1 = 顶（官方 ScrollRectAutoScrollerElement 同口径）
-            float position = Scroll.verticalNormalizedPosition;
+            position = Scroll.verticalNormalizedPosition;
             float targetTop = TopY(target);
             float targetBottom = BottomY(target);
             if (targetTop > viewTop + 1f)
@@ -1531,17 +1652,11 @@ internal static class GamepadSupport
             }
             else
             {
-                _scrolling = false; // 已在视野内
-                return;
+                return false; // 已在视野内
             }
 
             position = Mathf.Clamp01(position);
-            float next = Mathf.MoveTowards(Scroll.verticalNormalizedPosition, position, Time.unscaledDeltaTime * 10f);
-            Scroll.verticalNormalizedPosition = next;
-            if (Mathf.Approximately(next, position))
-            {
-                _scrolling = false;
-            }
+            return true;
         }
 
         private static float TopY(RectTransform rect)
@@ -1571,11 +1686,16 @@ internal static class GamepadSupport
             _instance = go.AddComponent<InputTicker>();
         }
 
+        internal static bool Alive => _instance != null;
+
         private void Update()
         {
             // 跟踪只读输入状态；焦点框同步放在 TrackInput 末尾，同帧只做一次。
             TrackInput();
         }
+
+        // 1.1.2.a（同步 IGMM 0.0.2）：所有 Update（含 EventSystem 派发的原版悬停/选中音效）都跑完后，再决定这一帧的焦点音效要不要响。
+        private void LateUpdate() => FocusMoveSound.Flush();
     }
 
     /// <summary>
@@ -1606,12 +1726,42 @@ internal static class GamepadSupport
                     return;
                 }
 
-                SidebarCascade.PlayFocusSound();
+                // 1.1.2.a（同步 IGMM 0.0.2；用户：扫过一些原版按钮时两种音效叠加）：原版控件（NicksButtonSFX、设置项 CustomOptionBase）
+                // 常常不是焦点框所在的那个对象，而是它的父级或子级，上面的 OwnSound 认不出来。这里不立即播，
+                // 记到本帧末（InputTicker.LateUpdate）再看：同一帧原版已响过悬停音效，就不再加我们这一声。
+                // 每帧最多一个待播项，所以连续扫过时每一步仍会有且只有一种声音。
+                if (!InputTicker.Alive) { SidebarCascade.PlayFocusSound(); return; }
+                _pendingTarget = target; _pendingFrame = Time.frameCount;
             }
             catch (Exception ex)
             {
                 Plugin.Log.LogDebug($"[焦点音效] 播放失败: {ex.Message}");
             }
+        }
+
+        private static GameObject? _pendingTarget;
+        private static int _pendingFrame = -1;
+        private static int _nativeFrame = int.MinValue;
+        private static GameObject? _nativeObject;
+
+        /// <summary>原版悬停音效确实响了（由 Harmony 后缀调用）。</summary>
+        internal static void NativeHoverPlayed(GameObject source)
+        {
+            _nativeFrame = Time.frameCount; _nativeObject = source;
+        }
+
+        /// <summary>帧末决定待播的焦点音效：原版这一帧已响就丢弃，否则补播。</summary>
+        internal static void Flush()
+        {
+            if (_pendingFrame < 0) return;
+            GameObject? target = _pendingTarget; int frame = _pendingFrame;
+            _pendingTarget = null; _pendingFrame = -1;
+            if (target == null || target != _last) return; // 目标已销毁，或同帧又换了目标（由新目标那一次负责）
+            GameObject? native = _nativeObject;
+            bool related = native != null && (native == target || target.transform.IsChildOf(native.transform) || native.transform.IsChildOf(target.transform));
+            if (!FocusSoundDedup.ShouldPlay(frame, _nativeFrame, related)) return;
+            try { SidebarCascade.PlayFocusSound(); }
+            catch (Exception ex) { Plugin.Log.LogDebug($"[焦点音效] 播放失败: {ex.Message}"); }
         }
 
         /// <summary>控件自己（或它所在的缎带钮）带的游戏悬停音效；没有返回 null。</summary>
@@ -1697,7 +1847,7 @@ internal static class GamepadSupport
     /// </summary>
     internal sealed class FocusHighlight : MonoBehaviour, IDeselectHandler, IPointerEnterHandler, IPointerExitHandler
     {
-        private const float Outset = 2f;
+        private const float Outset = 1.25f;
         private static readonly Color EngagedColor = new Color(1f, 0.72f, 0.28f);
 
         private GameObject? _frame;
@@ -1855,8 +2005,13 @@ internal static class GamepadSupport
             // 焦点框贴在可视图形上：targetGraphic 的 rect 比 Selectable 自身 rect 更贴近可见形状
             // （「默认」丝带这类按钮底图比命中矩形小/有偏移，贴命中框就是「虚线位置不对」的根源）。
             Selectable? selectable = host.GetComponent<Selectable>();
-            Transform parent = selectable != null && selectable.targetGraphic != null
-                ? selectable.targetGraphic.transform
+            // ModConfig puts the binding Button on the entire row, including Default and Clear.
+            // Only its white input child owns the visible border. Keep navigation on the Button.
+            Transform? keyBox = host.GetComponent<InputBindingSettingUI>() != null
+                ? SettingCellExtras.KeyBox(host) : null;
+            Transform parent = selectable is Slider ? host
+                : keyBox != null ? keyBox
+                : selectable != null && selectable.targetGraphic != null ? selectable.targetGraphic.transform
                 : host;
 
             GameObject go = new GameObject("MCE_FocusFrame", typeof(RectTransform), typeof(Image));
@@ -1864,8 +2019,9 @@ internal static class GamepadSupport
             rect.SetParent(parent, false);
             rect.anchorMin = Vector2.zero;
             rect.anchorMax = Vector2.one;
-            rect.offsetMin = new Vector2(-Outset, -Outset);
-            rect.offsetMax = new Vector2(Outset, Outset);
+            var padding = new Vector2(selectable is Slider ? 6f : Outset, Outset);
+            rect.offsetMin = -padding;
+            rect.offsetMax = padding;
             rect.SetAsLastSibling(); // 画在最上层：空心环不遮内容，也不挑底图在父在子
 
             Image image = go.GetComponent<Image>();
@@ -1882,8 +2038,8 @@ internal static class GamepadSupport
             darkRect.SetParent(rect, false);
             darkRect.anchorMin = Vector2.zero;
             darkRect.anchorMax = Vector2.one;
-            darkRect.offsetMin = new Vector2(-2.5f, -2.5f);
-            darkRect.offsetMax = new Vector2(2.5f, 2.5f);
+            darkRect.offsetMin = new Vector2(-1.5f, -1.5f);
+            darkRect.offsetMax = new Vector2(1.5f, 1.5f);
             Image darkImage = dark.GetComponent<Image>();
             darkImage.sprite = RingSprite();
             darkImage.type = Image.Type.Sliced;
@@ -2214,7 +2370,7 @@ internal static class GamepadSupport
             bool reversed = _slider!.direction is Slider.Direction.RightToLeft or Slider.Direction.TopToBottom;
             float step = _slider.wholeNumbers
                 ? Mathf.Max(1f, Mathf.Round(range * 0.005f))
-                : StepFor(range);
+                : ModFloatDisplayPatch.Step(_slider, StepFor(range));
             float max = _slider.minValue + range; // never jump into the absurd part of a 0..float.MaxValue slider
             float next = Mathf.Clamp(_slider.value + step * dir * (reversed ? -1 : 1), _slider.minValue, Mathf.Max(max, _slider.value));
             _slider.value = next;

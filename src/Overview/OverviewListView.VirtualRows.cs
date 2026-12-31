@@ -42,12 +42,18 @@ internal sealed partial class OverviewListView
     private readonly List<VirtualRow> _buildOrder = new();
     private bool _buildOrderCaptured;
     private int _buildCursor;
+    /// <summary>
+    /// 本代建行顺序只在第一次真正要建行时（列表可见、Render 收尾已把滚动位置放好之后）定一次：
+    /// 起点 = 那一刻视口里的第一行，之后上下交替展开（<see cref="RevealOrder"/>，三页共用；1.1.2.a 同步 IGMM 2026-11-21）。滚动、焦点不再改它。
+    /// </summary>
     private void CaptureBuildOrder()
     {
         if(_buildOrderCaptured)return;
         _buildOrderCaptured=true;_buildOrder.Clear();
         float top=Mathf.Max(0,_content.anchoredPosition.y);
-        int first=_virtualRows.FindIndex(row=>row.Y+row.Height>top);
+        var tops=new float[_virtualRows.Count];var heights=new float[_virtualRows.Count];
+        for(int i=0;i<_virtualRows.Count;i++){tops[i]=_virtualRows[i].Y;heights[i]=_virtualRows[i].Height;}
+        int first=RevealOrder.FirstVisible(tops,heights,top);
         foreach(int index in ResidentBuildOrder.Create(_virtualRows.Count,first))_buildOrder.Add(_virtualRows[index]);
     }
     // One shared time budget, finish this row before starting the next one.

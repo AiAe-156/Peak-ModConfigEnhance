@@ -4,7 +4,9 @@ using System.Collections.Generic;
 using PEAKLib.ModConfig.Components;
 using PEAKLib.UI;
 using PEAKLib.UI.Elements;
+using ModConfigEnhance.Overview;
 using UnityEngine;
+using UnityEngine.UI;
 
 namespace ModConfigEnhance;
 
@@ -85,7 +87,9 @@ internal sealed class SidebarCascade : MonoBehaviour
         SFX_Player.instance.PlaySFX(_focusSfx, camera != null ? camera.transform.position : Vector3.zero, null, null, 1f, false);
     }
 
-    private void OnEnable()
+    private void OnEnable() => StartMods(muteFirstWave: false);
+
+    private void StartMods(bool muteFirstWave)
     {
         List<GameObject> rows = new List<GameObject>();
         if (Header != null)
@@ -110,7 +114,20 @@ internal sealed class SidebarCascade : MonoBehaviour
         }
 
         List<List<GameObject>> waves = BuildModWaves(rows);
-        _modRun = Restart(_modRun, waves, _modPrepared, _modFading);
+        _modRun = Restart(_modRun, waves, _modPrepared, _modFading, muteFirstWave);
+    }
+
+    /// <summary>
+    /// 1.1.2.a 实测修正（用户 2026-11-27：齿轮跳到底部的模组，左栏逐行出现仍从最顶上开始）：OnEnable 定起点时左栏还在旧位置，
+    /// 齿轮跳转随后才把目标行滚进视野。跳转在同一帧滚好后调用这里，按新位置重新定一次起点（此时还没有任何一行开始出现）。
+    /// </summary>
+    internal void Reanchor()
+    {
+        if (isActiveAndEnabled)
+        {
+            // OnEnable 那一轮的第一拍已在本帧响过（协程第一拍同步执行），重定后的第一拍不再响，免得同一帧响两遍。
+            StartMods(muteFirstWave: true);
+        }
     }
 
     private void OnDisable()
@@ -131,7 +148,7 @@ internal sealed class SidebarCascade : MonoBehaviour
     }
 
     private Coroutine? Restart(Coroutine? previous, List<List<GameObject>> waves,
-        List<CanvasGroup> prepared, List<CanvasGroup> fading)
+        List<CanvasGroup> prepared, List<CanvasGroup> fading, bool muteFirstWave = false)
     {
         if (previous != null)
         {
@@ -167,7 +184,7 @@ internal sealed class SidebarCascade : MonoBehaviour
             }
         }
 
-        return StartCoroutine(Run(groups, fading));
+        return StartCoroutine(Run(groups, fading, muteFirstWave));
     }
 
     private void StopRun(ref Coroutine? run, List<CanvasGroup> prepared, List<CanvasGroup> fading)
@@ -203,8 +220,9 @@ internal sealed class SidebarCascade : MonoBehaviour
         prepared.Clear();
     }
 
-    private static IEnumerator Run(List<List<CanvasGroup>> waves, List<CanvasGroup> fading)
+    private static IEnumerator Run(List<List<CanvasGroup>> waves, List<CanvasGroup> fading, bool muteFirstWave = false)
     {
+        bool mute = muteFirstWave;
         foreach (List<CanvasGroup> wave in waves)
         {
             foreach (CanvasGroup group in wave)
@@ -216,11 +234,13 @@ internal sealed class SidebarCascade : MonoBehaviour
 
                 fading.Add(group);
                 SFX_Instance? sfx = Sfx;
-                if (sfx != null)
+                if (sfx != null && !mute)
                 {
                     sfx.Play();
                 }
             }
+
+            mute = false;
 
             yield return new WaitForSecondsRealtime(Interval);
         }
@@ -234,39 +254,69 @@ internal sealed class SidebarCascade : MonoBehaviour
             return waves;
         }
 
-        int firstModIndex = rows[0].GetComponent<ModdedTABSButton>() != null ? 0 : 1;
-        int selectedIndex = rows.FindIndex(row => row.GetComponent<ModdedTABSButton>()?.Selected == true);
-        if (selectedIndex < 0)
+        // 1.1.2.a（同步 IGMM 2026-11-21，见 RevealOrder）：起点不再是「当前选中的模组」，而是页面打开那一刻
+        // 左栏视口里的第一行（列表会保留上次的滚动位置，选中行可能早已滚出视野）。从它开始每拍往下、往上各一行，
+        // 表头（列表第一行）在顶部时就是起点，滚走了就随向上展开最后出现。顺序只在 OnEnable 定一次，滚动不重排。
+        foreach (int[] wave in RevealOrder.Waves(rows.Count, FirstVisibleRow(rows)))
         {
-            return BuildSequentialWaves(rows);
-        }
-
-        // 表头与当前选中项同首波，避免表头的间隔拖慢选中项。
-        List<GameObject> first = new List<GameObject>();
-        if (rows[0].GetComponent<ModdedTABSButton>() == null)
-        {
-            first.Add(rows[0]);
-        }
-
-        first.Add(rows[selectedIndex]);
-        waves.Add(first);
-        for (int distance = 1; selectedIndex - distance >= firstModIndex || selectedIndex + distance < rows.Count; distance++)
-        {
-            List<GameObject> wave = new List<GameObject>(2);
-            if (selectedIndex - distance >= firstModIndex)
+            List<GameObject> objects = new List<GameObject>(wave.Length);
+            foreach (int index in wave)
             {
-                wave.Add(rows[selectedIndex - distance]);
+                objects.Add(rows[index]);
             }
 
-            if (selectedIndex + distance < rows.Count)
-            {
-                wave.Add(rows[selectedIndex + distance]);
-            }
-
-            waves.Add(wave);
+            waves.Add(objects);
         }
 
         return waves;
+    }
+
+    /// <summary>
+    /// <paramref name="rows"/>（表头 + 模组行，按显示顺序）里视口中的第一行。OnEnable 时侧栏控制器刚按分组 / 置顶重排过兄弟顺序，
+    /// 布局还没重算，现成坐标可能是旧的；所以按纵向布局组自己的堆叠规则（兄弟顺序、只算参与布局的子项、首选高度 + 行距）推算各行顶边，
+    /// 再与内容区当前卷走的像素比较。推算不了（没有滚动区 / 内容区）就从第一行开始。照抄 IGMM 同名方法。
+    /// </summary>
+    private int FirstVisibleRow(List<GameObject> rows)
+    {
+        ScrollRect? scroll = ModTabs != null ? ModTabs.GetComponent<ScrollRect>() : null;
+        RectTransform? content = scroll != null ? scroll.content : null;
+        if (content == null)
+        {
+            return 0;
+        }
+
+        VerticalLayoutGroup? group = content.GetComponent<VerticalLayoutGroup>();
+        List<Transform> laidOut = new List<Transform>();
+        List<float> heights = new List<float>();
+        foreach (Transform child in content)
+        {
+            if (!child.gameObject.activeSelf || child is not RectTransform rect)
+            {
+                continue;
+            }
+
+            ILayoutIgnorer? ignorer = child.GetComponent<ILayoutIgnorer>();
+            if (ignorer != null && ignorer.ignoreLayout)
+            {
+                continue;
+            }
+
+            laidOut.Add(child);
+            heights.Add(LayoutUtility.GetPreferredHeight(rect));
+        }
+
+        float[] stacked = RevealOrder.StackTops(heights, group != null ? group.padding.top : 0f, group != null ? group.spacing : 0f);
+        float[] tops = new float[rows.Count];
+        float[] rowHeights = new float[rows.Count];
+        for (int i = 0; i < rows.Count; i++)
+        {
+            int at = rows[i] != null ? laidOut.IndexOf(rows[i].transform) : -1;
+            tops[i] = at >= 0 ? stacked[at] : 0f;
+            rowHeights[i] = at >= 0 ? heights[at] : 0f;
+        }
+
+        int first = RevealOrder.FirstVisible(tops, rowHeights, content.anchoredPosition.y);
+        return first < 0 ? 0 : first;
     }
 
     private static List<List<GameObject>> BuildSequentialWaves(List<GameObject> rows)

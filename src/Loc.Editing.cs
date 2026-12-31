@@ -69,6 +69,7 @@ internal static partial class Loc
     private sealed class EditingFile
     {
         internal string Path = "";
+        internal bool Existed;
         internal byte[] Original = Array.Empty<byte>();
         internal bool Bom;
         internal string Content = "";
@@ -106,12 +107,16 @@ internal static partial class Loc
         byte[] bytes = File.Exists(path) ? File.ReadAllBytes(path) : Array.Empty<byte>();
         bool bom = bytes.Length >= 3 && bytes[0] == 239 && bytes[1] == 187 && bytes[2] == 191;
         string content = new UTF8Encoding(false, true).GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0));
-        return new EditingFile { Path = path, Original = bytes, Bom = bom, Content = content,
+        return new EditingFile { Path = path, Existed=File.Exists(path), Original = bytes, Bom = bom, Content = content,
             Lines = Regex.Matches(content, @"([^\r\n]*)(\r\n|\n|\r|$)").Cast<Match>().Where(m => m.Length > 0).ToList() };
     }
-    internal static bool WriteExternalTranslations(IReadOnlyList<string> keys, string translation, out string error)
+    internal static bool WriteExternalTranslations(IReadOnlyList<string> keys, string translation, out string error) =>
+        WriteTranslations(keys.Where(k => !string.IsNullOrWhiteSpace(k)).Distinct(StringComparer.Ordinal).ToDictionary(k=>k,_=>translation),out error);
+
+    internal static bool WriteTranslations(IReadOnlyDictionary<string,string> changes,out string error)
     {
         error = "";
+        if (changes.Count == 0) return true;
         try
         {
             LanguageFile? group = SelectedLanguageGroup;
@@ -126,66 +131,75 @@ internal static partial class Loc
             string stemForEdit = group?.Key ?? Path.GetFileNameWithoutExtension(defaultPath);
             // 2.5.0：一种语言一个文件，概览里改的译名直接写进 language\<组名>.txt（作者语言文件在整合包目录，不受影响）
             defaultPath = Path.Combine(LanguageDirectory, stemForEdit + ".txt");
-            string[] paths = group != null ? group.Paths.Where(IsPersonalLanguage).Concat(new[] { defaultPath }).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() : new[] { defaultPath };
+            // 1.1.1.a（2026-11-25，M3）：整合包的 <语言>_<包键>.txt 不写（包更新会整个覆盖它）；键只在包文件里时追加到玩家的基础文件，
+            // 合并时玩家的文件铺在包文件之后，所以改动生效且优先。
+            var packKeys = LanguagePackFiles.PackKeys(RootDirectory);
+            string[] paths = group != null ? LanguagePackFiles.EditTargets(group.Paths.Where(IsPersonalLanguage), defaultPath, packKeys).ToArray() : new[] { defaultPath };
             var files = paths.Select(ReadEditingFile).ToList();
-            bool reset = string.IsNullOrWhiteSpace(translation);
-            foreach (string key in keys.Where(k => !string.IsNullOrWhiteSpace(k)).Distinct(StringComparer.Ordinal))
-            {
-                string lookup = key.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
-                EditingFile? winnerFile = null; int winnerLine = -1; string? winnerValue = null; bool foundAny = false;
-                foreach (EditingFile file in files)
+            // Batch imports must not scan the entire dictionary again for each translated line.
+            var index=new Dictionary<string,List<(EditingFile file,int line,string value)>>(StringComparer.Ordinal);
+            foreach(var file in files)
+                for(int i=0;i<file.Lines.Count;i++)
                 {
-                    int fileWinner = -1; string? fileValue = null;
-                    for (int lineIndex = 0; lineIndex < file.Lines.Count; lineIndex++)
-                    {
-                        string raw = file.Lines[lineIndex].Groups[1].Value;
-                        if (raw.StartsWith("//", StringComparison.Ordinal) || raw.StartsWith("#", StringComparison.Ordinal)) continue;
-                        int eq = FindUnescapedEquals(raw); if (eq <= 0 || Unescape(raw.Substring(0, eq)).Trim() != lookup) continue;
-                        foundAny = true;
-                        string value = Unescape(raw.Substring(eq + 1));
-                        if (reset) file.Replacements[lineIndex] = "";
-                        if (string.IsNullOrWhiteSpace(value)) continue;
-                        bool incoming = IsEffectiveTranslation(lookup, value, group?.Code);
-                        if (fileValue != null && !incoming && IsEffectiveTranslation(lookup, fileValue, group?.Code) && value != fileValue) continue;
-                        fileValue = value; fileWinner = lineIndex;
-                    }
-                    if (fileWinner < 0) continue;
-                    if (winnerValue != null && !IsEffectiveTranslation(lookup, fileValue!, group?.Code) && IsEffectiveTranslation(lookup, winnerValue, group?.Code) && winnerValue != fileValue) continue;
-                    winnerFile = file; winnerLine = fileWinner; winnerValue = fileValue;
+                    string raw=file.Lines[i].Groups[1].Value;
+                    if(raw.StartsWith("//",StringComparison.Ordinal)||raw.StartsWith("#",StringComparison.Ordinal))continue;
+                    int separator=FindUnescapedEquals(raw);
+                    if(separator<=0)continue;
+                    string id=Unescape(raw.Substring(0,separator)).Trim();
+                    if(!index.TryGetValue(id,out var hits))index[id]=hits=new();
+                    hits.Add((file,i,Unescape(raw.Substring(separator+1))));
                 }
-                if (!reset && winnerFile != null) winnerFile.Replacements[winnerLine] = translation;
-                else if (reset && !foundAny) { }
-                else if (!reset && winnerFile == null) files[files.Count - 1].Append.Add((key, translation));
+            foreach (var edit in changes)
+            {
+                string key=edit.Key, translation=edit.Value;
+                bool reset=string.IsNullOrWhiteSpace(translation);
+                string lookup = key.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
+                if(lookup.Length==0)continue;
+                EditingFile? winner=null;
+                int row=-1;
+                string? old=null;
+                if(index.TryGetValue(lookup,out var matches))
+                    foreach(var hit in matches)
+                    {
+                        if(reset){hit.file.Replacements[hit.line]="";continue;}
+                        if(string.IsNullOrWhiteSpace(hit.value))continue;
+                        if(old!=null && !IsEffectiveTranslation(lookup,hit.value,group?.Code) &&
+                            IsEffectiveTranslation(lookup,old,group?.Code) && old!=hit.value)continue;
+                        winner=hit.file;row=hit.line;old=hit.value;
+                    }
+                if(reset || old==translation)continue;
+                if(winner!=null)winner.Replacements[row]=translation;
+                else files.First(f=>string.Equals(f.Path,defaultPath,StringComparison.OrdinalIgnoreCase)).Append.Add((lookup,translation));
             }
             var changed = files.Where(f => f.Replacements.Count > 0 || f.Append.Count > 0).ToList();
             // Verify every original before touching any file; never overwrite an external edit.
             foreach (var file in changed)
-                if (File.Exists(file.Path) && !File.ReadAllBytes(file.Path).SequenceEqual(file.Original)) throw new IOException(Loc.T("The language file has changed. Refresh and try again.", "语言文件已变化，请刷新后重试", "語言文件已變化，請刷新后重試"));
+                if (file.Existed!=File.Exists(file.Path) || file.Existed && !File.ReadAllBytes(file.Path).SequenceEqual(file.Original)) throw new IOException(Loc.T("The language file has changed. Refresh and try again.", "语言文件已变化，请刷新后重试", "語言文件已變化，請刷新后重試"));
             var written = new List<EditingFile>();
             try
             {
                 foreach (var file in changed)
                 {
                     Directory.CreateDirectory(System.IO.Path.GetDirectoryName(file.Path)!);
-                    string backup = file.Path + ".mce-" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + "-" + Guid.NewGuid().ToString("N") + ".bak";
+                    string backup = BackupPath(file.Path) + ".mce-" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + "-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".bak";
                     if (File.Exists(file.Path)) File.Copy(file.Path, backup, false);
-                    string staged = file.Path + ".mce-" + Guid.NewGuid().ToString("N") + ".tmp";
+                    string staged = file.Path + ".mce-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp";
                     File.WriteAllText(staged, file.NewContent(), new UTF8Encoding(file.Bom));
                     if (File.Exists(file.Path)) File.Replace(staged, file.Path, null); else File.Move(staged, file.Path);
                     written.Add(file);
                 }
+                if(written.Count>0)ReloadTools();
             }
             catch
             {
                 foreach (var file in written)
                 {
-                    string staged = file.Path + ".rollback.tmp"; File.WriteAllBytes(staged, file.Original); File.Replace(staged, file.Path, null);
+                    if(file.Existed)ReplaceBytes(file.Path,file.Original);
+                    else File.Delete(file.Path);
                 }
+                InvalidateEditingTranslations();
                 throw;
             }
-            InvalidateEditingTranslations();
-            ApplyResult applied = Apply(Plugin.LanguageFile.Value ?? "", notify: false, refresh: true);
-            if (!applied.Success) { error = applied.Message; return false; }
             return true;
         }
         catch (Exception ex) { error = ex.Message; return false; }

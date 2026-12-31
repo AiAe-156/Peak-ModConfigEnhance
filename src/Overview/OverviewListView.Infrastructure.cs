@@ -125,7 +125,7 @@ internal sealed partial class OverviewListView
                 + " · " + Loc.T("Read only. Click the name for its dependency tree.", "只读；点名称看依赖树。", "唯讀；點名稱看依賴樹。"));
             void Menu() => ComponentDetailsView.Open(_repo, _mods, package, package.Key, OverviewDependencyGraphCache.Graph, _infrastructure);
             float titleWidth = Mathf.Max(20, nameWidth - 24);
-            var name = Label(row, EscapeRich(package.Name), xName, 4, titleWidth, 34, 19); name.richText = true;
+            var name = Label(row, EscapeRich(OverviewLanguageBridge.ComponentName(package.Key,package.Name)), xName, 4, titleWidth, 34, 19); name.richText = true;
             OverviewUi.PlaceClipped(name, xName, 4, titleWidth, 34);
             BindDependencyCard(name.gameObject, package); name.gameObject.AddComponent<OverviewTextClick>().Clicked = _ => Menu();
             var version = Label(row, EscapeRich(package.Version.Length > 0 ? package.Version : Loc.T("Unknown version", "版本未知", "版本未知")), xVersion, 4,

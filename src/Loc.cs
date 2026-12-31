@@ -143,6 +143,26 @@ internal static partial class Loc
             "Open folder\nOpens `BepInEx\\config\\ModConfigEnhance\\`\n\n`language\\` (language files), `export\\` (exports) and `readme.md` (docs) all live there.",
             "打开目录\n打开 `BepInEx\\config\\ModConfigEnhance\\`\n\n`language\\`（语言文件）、`export\\`（导出产物）、`readme.md`（使用说明）都在里面。",
             "打開目錄\n打開 `BepInEx\\config\\ModConfigEnhance\\`\n\n`language\\`（語言檔案）、`export\\`（導出產物）、`readme.md`（使用說明）都在裡面。"),
+        new("TIP_TOOLS_FOLD",
+            "Translation tools\nCollapse or expand the two rows of buttons. The language selector stays visible.",
+            "翻译工具\n收起或展开下方两排按钮。收起后仍可切换语言。",
+            "翻譯工具\n收合或展開下方兩排按鈕。收合後仍可切換語言。"),
+        new("TIP_TOOLS_EXPORT",
+            "Export texts\nChoose missing translations, all originals or the current dictionary. Use Selected only to pick which mods to include in the first two exports.",
+            "导出翻译\n选择补充翻译、全部原文或当前译文。前两种可开启「仅导出已选」，再在左侧勾选模组。",
+            "匯出翻譯\n選擇補充翻譯、全部原文或目前譯文。前兩種可開啟「僅匯出已選」，再於左側勾選模組。"),
+        new("TIP_TOOLS_IMPORT",
+            "Import texts\nChoose a translated text file in the system file picker. Matching entries in the current language will be updated.",
+            "导入翻译\n在系统窗口中选择翻译好的文本文件。译文会写入当前语言，替换相同键的旧译文。",
+            "匯入翻譯\n在系統視窗中選擇翻譯好的文字檔。譯文會寫入目前語言，取代相同鍵的舊譯文。"),
+        new("TIP_TOOLS_ORGANIZE",
+            "Organize translations\nSelect files in the same language group. Review duplicates and choose which translations to keep before applying.",
+            "整理翻译\n选择同一语言组的文件，查看重复和冲突项。确认保留哪些译文后，再整理并应用。",
+            "整理翻譯\n選擇同一語言群組的檔案，檢視重複和衝突項目。確認保留哪些譯文後，再整理並套用。"),
+        new("TIP_TOOLS_FOLDER",
+            "Open folder\nOpen the folder for language files, exports, backups or archived files from previous merges.",
+            "打开目录\n选择要打开的文件夹，查看语言文件、导出结果、备份或整理前的归档。",
+            "開啟目錄\n選擇要開啟的資料夾，檢視語言檔案、匯出結果、備份或整理前的封存檔案。"),
         new("TIP_SORT",
             "Sort\nSidebar mod order:\n\n`Default` (load order) / `Load reversed` / `Name` / `Name reversed`.",
             "排序\n侧栏模组行的排序方式：\n\n`默认`（加载顺序）/ `加载倒序` / `名称` / `名称倒序`。",
@@ -205,6 +225,20 @@ internal static partial class Loc
         new(Plugin.DescHideLocalizationButtons, Plugin.DescHideLocalizationButtons,
             "收起模组列表上方的导出与翻译工具两排按钮，只留语言下拉 + 刷新；列表上移，「导出」列同步隐藏，勾选状态保留。即时生效。",
             "收起模組列表上方的導出與翻譯工具兩排按鈕，只留語言下拉 + 重新整理；列表上移，「導出」欄同步隱藏，勾選狀態保留。即時生效。"),
+        // 1.1.1.a：双击 ` 开关日志窗口
+        new("4. Diagnostics", "4. Diagnostics", "4. 诊断", "4. 診斷"),
+        new("Double-tap to open logs", "Double-tap to open logs", "双击打开日志窗口", "雙擊開啟日誌視窗"),
+        new("Log window key", "Log window key", "日志窗口快捷键", "日誌視窗快捷鍵"),
+        new("Double-tap interval", "Double-tap interval", "双击间隔（秒）", "雙擊間隔（秒）"),
+        new(Plugin.DescLogHotkeyEnabled, Plugin.DescLogHotkeyEnabled,
+            "快速连按两次日志快捷键，在任何场景（主菜单、机场、局内）打开日志窗口；同样的操作再关掉。在输入框或聊天框里打字时不触发。即时生效。",
+            "快速連按兩次日誌快捷鍵，在任何場景（主選單、機場、局內）開啟日誌視窗；同樣的操作再關掉。在輸入框或聊天框裡打字時不觸發。即時生效。"),
+        new(Plugin.DescLogHotkeyKey, Plugin.DescLogHotkeyKey,
+            "双击开关日志窗口用的键，默认 `（反引号，数字 1 左边那个键）。也可以在模组概览的「快捷键设置」页改。",
+            "雙擊開關日誌視窗用的鍵，預設 `（反引號，數字 1 左邊那個鍵）。也可以在模組概覽的「快捷鍵設定」頁改。"),
+        new(Plugin.DescLogHotkeyInterval, Plugin.DescLogHotkeyInterval,
+            "两次按键之间最长间隔（秒，0.15～1）。即时生效。",
+            "兩次按鍵之間最長間隔（秒，0.15～1）。即時生效。"),
     };
 
     // ── 取词 ──────────────────────────────────────────────────────
@@ -335,7 +369,7 @@ internal static partial class Loc
         foreach (string file in files)
         {
             string name = Path.GetFileName(file);
-            if (name.StartsWith("_", StringComparison.Ordinal))
+            if (name.StartsWith("_", StringComparison.Ordinal) || IsTranslationTemplate(name))
             {
                 continue;
             }
@@ -583,8 +617,13 @@ internal static partial class Loc
             }
         }
 
-        foreach (string path in group.Paths)
+        // 1.1.1.a（2026-11-25，M3）：整合包的 <语言>_<包键>.txt 先铺，玩家自己的文件（基础文件、自建分包）后铺，玩家的改名 / 译文优先；
+        // 例外：玩家基础文件里没改过的内置界面词条（与内置译文相同）不盖掉包作者改过的同一词条。
+        var packKeys = LanguagePackFiles.PackKeys(RootDirectory);
+        HashSet<string> fromPack = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string path in LanguagePackFiles.MergeOrder(group.Paths, packKeys))
         {
+            bool packFile = LanguagePackFiles.IsPackFile(path, packKeys);
             LanguageFile file = Parse(path);
             merged.Regexes.AddRange(file.Regexes);
             merged.RegexErrors.AddRange(file.RegexErrors);
@@ -598,6 +637,11 @@ internal static partial class Loc
                 if (RetiredTerm(pair.Key))
                 {
                     continue; // 已删除 / 改了含义的旧词条：旧译文说的是 XUnity 联动，以内置为准
+                }
+
+                if (!packFile && fromPack.Contains(pair.Key) && IsUntouchedBuiltInTerm(pair.Key, pair.Value, builtInCode))
+                {
+                    continue;
                 }
 
                 bool incomingEffective = IsEffectiveTranslation(pair.Key, pair.Value, merged.Code);
@@ -618,6 +662,7 @@ internal static partial class Loc
 
                 merged.Entries[pair.Key] = pair.Value;
                 sources[pair.Key] = Path.GetFileName(path);
+                if (packFile) fromPack.Add(pair.Key); else fromPack.Remove(pair.Key);
             }
         }
 
@@ -670,6 +715,25 @@ internal static partial class Loc
         }
 
         return true;
+    }
+
+    /// <summary>内置三语里，这一行就是该界面词条的内置译文（玩家没改过，只是首启写出的内建文件）。</summary>
+    private static bool IsUntouchedBuiltInTerm(string key, string value, string builtInCode)
+    {
+        if (builtInCode != "en-us" && builtInCode != "zh-cn" && builtInCode != "zh-tw")
+        {
+            return false;
+        }
+
+        foreach (Term term in Terms)
+        {
+            if (term.Key == key)
+            {
+                return string.Equals(PickTerm(term, builtInCode), value, StringComparison.Ordinal);
+            }
+        }
+
+        return false;
     }
 
     private static bool IsMceEnglishPlaceholder(string key, string value)

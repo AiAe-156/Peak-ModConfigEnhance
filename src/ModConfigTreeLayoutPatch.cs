@@ -67,7 +67,7 @@ internal static class ModConfigTreeLayoutPatch
     private static int VisibleToolbarRows => Plugin.HideLocalizationButtons.Value ? 1 : ModConfigSidebarWidgets.ToolbarRows;
 
     private static float SidebarTop =>
-        ToolbarTop + VisibleToolbarRows * ModConfigSidebarWidgets.ToolbarHeight + (VisibleToolbarRows - 1) * ModConfigSidebarWidgets.ToolbarRowGap + 8f;
+        ToolbarTop + 20f + VisibleToolbarRows * ModConfigSidebarWidgets.ToolbarHeight + (VisibleToolbarRows - 1) * ModConfigSidebarWidgets.ToolbarRowGap + 8f;
 
     /// <summary>列表底边离页面底边的距离：与右侧选项列表齐平（MainPage 底边离屏幕 30），不贴屏幕底。ESC 页体力条 HUD 会透出来，但用户要的是更长的列表。</summary>
     private const float SidebarBottom = 40f;
@@ -76,7 +76,7 @@ internal static class ModConfigTreeLayoutPatch
     /// <summary>2.4.6：分组行 36 / 最大 18 号在上，模组行 30 / 15，分区行 26 / 14（用户：原先分组行比模组行还小，主次反了）。</summary>
     internal const float ModRowHeight = 30f;
     private const float SectionRowHeight = 26f;
-    private const float RowSpacing = 2f;
+    internal const float RowSpacing = 2f; // 1.1.2.a（同步 IGMM 2026-11-22）：侧栏分组竖线向上补满行间距要用（ModConfigSidebarWidgets.ChainRail）
     private const float SectionSpacing = 1f;
     internal const float ModTextIndent = 14f;
     private const float SectionInset = 18f;
@@ -211,6 +211,16 @@ internal static class ModConfigTreeLayoutPatch
         else
         {
             Plugin.Log.LogWarning("[面板布局] 找不到 ModSettingsMenu.ShowSettings，选项单元格不抖、夜间下拉框 / 输入框保持白色。");
+        }
+
+        // 右侧单元格逐行出现：从视口里的第一格起上下展开（1.1.2.a 同步 IGMM 2026-11-21，见 SettingsCellReveal / RevealOrder）
+        try
+        {
+            SettingsCellReveal.TryApply(harmony, menuType);
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning($"[逐行出现] 右侧设置项起点补丁挂载失败，保持原版从顶部逐格出现: {ex.Message}");
         }
 
         // 按键重复警告的位置：缺了只是保持 ModConfig 原位置，不算失败
@@ -370,7 +380,6 @@ internal static class ModConfigTreeLayoutPatch
         try
         {
             sidebar.Toolbar = ModConfigSidebarWidgets.MakeToolbar(page, SidebarLeft, SidebarWidth, ToolbarTop, _ => sidebar.RefreshColumns(), sidebar.OpenGroupEditor);
-            sidebar.ExportSelectedBox = sidebar.Toolbar.ExportSelectedBox;
             sidebar.ScrollbarRect = (RectTransform)sidebarScrollbar.transform;
             // 容器按展开位置建好，这里收拢到当前选项值（也让初次布局与切换走同一条路径）
             sidebar.ApplyToolbarCollapsed();
@@ -398,6 +407,7 @@ internal static class ModConfigTreeLayoutPatch
         // 3d. 搜索框：与左栏同宽、高 40，按主题上色（ColorBlock）
         Transform? searchInput = page.Find("SearchInput");
         LayoutSearchInput(searchInput);
+        Overview.SearchDebounce.Wrap(searchInput != null ? searchInput.GetComponentInChildren<TMPro.TMP_InputField>(true) : null);
         ModConfigLook.ApplyOptions(searchInput);
 
         // 3d'. 2.4.7（用户改）：「Everything」筛选下拉右缘与左栏、月亮钮、搜索框右缘对齐（ModConfig 原放在 x 185..385）
@@ -517,16 +527,88 @@ internal static class ModConfigTreeLayoutPatch
             return;
         }
 
-        Vector3[] corners = new Vector3[4];
-        dropdown.RectTransform.GetWorldCorners(corners);
-        float right = page.InverseTransformPoint(corners[2]).x - page.rect.xMin; // 相对页面左缘
-        float target = SidebarLeft + SidebarWidth;
-        if (float.IsNaN(right) || Mathf.Abs(right - target) < 0.5f)
+        // 1.1.1.a（用户 2026-11-20 实机：右缘多出约 105）：建页这一帧外层的布局组可能还没摆好内层，量到的位置不对。
+        // 先强制布局再量；之后由 FilterDropdownAligner 在启用后的几帧、尺寸变化时再量，量值不可信就不动（见 FilterDropdownAlignment）。
+        FilterDropdownAligner aligner = outer.GetComponent<FilterDropdownAligner>();
+        if (aligner == null) aligner = outer.gameObject.AddComponent<FilterDropdownAligner>();
+        aligner.Page = page;
+        aligner.Dropdown = dropdown;
+        aligner.Target = SidebarLeft + SidebarWidth;
+        aligner.AlignNow();
+        aligner.Rearm();
+    }
+
+    /// <summary>
+    /// 1.1.1.a：筛选下拉的对齐守护。启用（含页面重新显示）后的前几帧、自身尺寸变化时重新量一次右缘并校正；
+    /// 其余帧 LateUpdate 直接返回，不分配内存。第一次校正写一条 <c>[面板布局]</c> 日志（量值 / 目标 / 平移 / PEAKLib.UI 版本），
+    /// 之后若又校正超过 1 个单位再写一条，便于用户回报时对照。
+    /// </summary>
+    internal sealed class FilterDropdownAligner : MonoBehaviour
+    {
+        private const int FramesAfterEnable = 10;
+        internal RectTransform? Page;
+        internal PeakDropdown? Dropdown;
+        internal float Target;
+        private readonly Vector3[] _corners = new Vector3[4];
+        private int _framesLeft;
+        private bool _loggedFirst, _loggedLater;
+
+        internal void Rearm() => _framesLeft = FramesAfterEnable;
+
+        private void OnEnable() => Rearm();
+
+        private void OnRectTransformDimensionsChange()
         {
-            return;
+            if (_framesLeft < 3) _framesLeft = 3;
         }
 
-        outer.anchoredPosition += new Vector2(target - right, 0f);
+        private void LateUpdate()
+        {
+            if (_framesLeft <= 0) return;
+            _framesLeft--;
+            AlignNow();
+            if (_framesLeft == 0 && !_loggedFirst && _lastReason.Length > 0)
+            {
+                _loggedFirst = true; // 守护期内量值一直不可信：照实记一条，下拉保持原位
+                Plugin.Log.LogInfo($"[面板布局] 筛选下拉对齐：量值不可信（{_lastReason}，测得右缘 {_lastRight:0.#}），目标 {Target:0.#}，未移动，PEAKLib.UI {typeof(PeakDropdown).Assembly.GetName().Version}。");
+            }
+        }
+
+        private string _lastReason = "";
+        private float _lastRight;
+
+        internal void AlignNow()
+        {
+            if (Page == null || Dropdown == null || Dropdown.RectTransform == null || !(transform is RectTransform outer) || outer.parent != Page) return;
+            try
+            {
+                LayoutRebuilder.ForceRebuildLayoutImmediate(outer);
+                RectTransform inner = Dropdown.RectTransform;
+                inner.GetWorldCorners(_corners);
+                float left = Page.InverseTransformPoint(_corners[0]).x - Page.rect.xMin;
+                float right = Page.InverseTransformPoint(_corners[2]).x - Page.rect.xMin; // 相对页面左缘
+                var result = FilterDropdownAlignment.Compute(right, right - left, Target, Page.rect.width);
+                _lastReason = result.Reason; _lastRight = right;
+                if (result.Kind == FilterDropdownAlignment.Verdict.Shift)
+                {
+                    outer.anchoredPosition += new Vector2(result.Shift, 0f);
+                }
+
+                bool firstLog = !_loggedFirst && result.Kind != FilterDropdownAlignment.Verdict.Rejected;
+                bool laterLog = _loggedFirst && !_loggedLater && result.Kind == FilterDropdownAlignment.Verdict.Shift && Mathf.Abs(result.Shift) > 1f;
+                if (firstLog || laterLog)
+                {
+                    if (firstLog) _loggedFirst = true; else _loggedLater = true;
+                    Plugin.Log.LogInfo($"[面板布局] 筛选下拉对齐{(laterLog ? "（再次校正）" : "")}：测得右缘 {right:0.#}（宽 {right - left:0.#}），目标 {Target:0.#}，"
+                        + $"平移 {result.Shift:0.#}（{result.Reason}），PEAKLib.UI {typeof(PeakDropdown).Assembly.GetName().Version}。");
+                }
+            }
+            catch (Exception ex)
+            {
+                _framesLeft = 0;
+                Plugin.Log.LogWarning("[面板布局] 筛选下拉对齐失败，保持原位：" + ex.Message);
+            }
+        }
     }
 
     /// <summary>2.4.6：搜索框与左栏同宽（65..425），高 40；输入字与占位字 20 号。</summary>
@@ -822,14 +904,7 @@ internal static class ModConfigTreeLayoutPatch
             foreach (Slider slider in controls.GetComponentsInChildren<Slider>(true))
             {
                 SliderLook.Apply(slider);
-                // 1.1.4 (user, old screenshot): keep ModConfig's own number-box : slider proportion. Only when a wide
-                // panel would push the slider's right end into the button column is it pulled back (never stretched).
-                if (slider.transform is RectTransform sliderRect && sliderRect.parent is RectTransform sliderHost && sliderHost.rect.width > 1)
-                {
-                    float right = sliderHost.rect.width / 2f * (sliderRect.anchorMax.x * 2f - 1f) + sliderRect.offsetMax.x;
-                    float limit = SettingCellExtras.ButtonsLeft - 8f;
-                    if (right > limit) sliderRect.offsetMax = new Vector2(sliderRect.offsetMax.x - (right - limit), sliderRect.offsetMax.y);
-                }
+                SettingCellExtras.FitControl((RectTransform)slider.transform, slider: true);
             }
             foreach (TMP_Dropdown dropdown in controls.GetComponentsInChildren<TMP_Dropdown>(true))
             {
@@ -902,13 +977,40 @@ internal static class ModConfigTreeLayoutPatch
         if (string.IsNullOrWhiteSpace(__instance.search) || __instance.settings == null) return;
         listing = __instance.settings.Where(item => (!(item is IConditionalSetting conditional) || conditional.ShouldShow()) && MatchesSearch(item, __instance.search));
     }
+    // 2026-11-23：搜索时每个设置项要查名称、分区、说明的译文；按语言版本缓存，不再每敲一个字重查（查不到还会跑正则规则）。
+    private static readonly Dictionary<string, string> SearchTranslations = new(StringComparer.Ordinal);
+    private static int _searchTranslationRevision = -1;
+    private static object? _searchTranslationGroup;
+    private static string SearchTranslation(string original)
+    {
+        if (_searchTranslationRevision != Loc.TranslationRevision || !ReferenceEquals(_searchTranslationGroup, Loc.SelectedLanguageGroup) || SearchTranslations.Count > 20000)
+        {
+            SearchTranslations.Clear(); _searchTranslationRevision = Loc.TranslationRevision; _searchTranslationGroup = Loc.SelectedLanguageGroup;
+        }
+        if (!SearchTranslations.TryGetValue(original, out string? translated)) SearchTranslations[original] = translated = Overview.OverviewLanguageBridge.Translate(original);
+        return translated;
+    }
     private static bool MatchesSearch(IBepInExProperty item, string query)
     {
-        if (string.IsNullOrWhiteSpace(query)) return true;
-        string term = query.Trim();
-        bool Match(string? value) => !string.IsNullOrEmpty(value) && value.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0;
-        return Match(item.GetCategory()) || Match(item.Pluginfo?.Metadata.Name) || Match(item.GetDisplayName())
-            || Match(item.ConfigBase?.Definition.Key) || Match(item.ConfigBase?.Description.Description);
+        if (item.ConfigBase?.Description.Tags.Contains("Hidden") == true) return false;
+        string[] terms = Overview.OverviewSearchText.Terms(query);
+        if (terms.Length == 0) return true;
+        string category = item.GetCategory() ?? "";
+        string modName = item.Pluginfo?.Metadata.Name ?? "";
+        var fields = new List<string>(12);
+        void Add(string? value) { if (!string.IsNullOrWhiteSpace(value)) fields.Add(value!); }
+        void AddBoth(string? value) { if (string.IsNullOrWhiteSpace(value)) return; fields.Add(value!); string shown = SearchTranslation(value!); if (!ReferenceEquals(shown, value) && shown != value) fields.Add(shown); }
+        AddBoth(category); AddBoth(modName); Add(Overview.OverviewLanguageBridge.GetSettingName(category));
+        AddBoth(item.GetDisplayName()); AddBoth(item.ConfigBase?.Definition.Key); AddBoth(item.ConfigBase?.Description.Description);
+        if (item.ConfigBase != null)
+            foreach (string field in LinkageLanguage.SearchFields(item.ConfigBase)) Add(field);
+        foreach (string term in terms)
+        {
+            bool hit = false;
+            foreach (string field in fields) if (Overview.OverviewSearchText.TermMatches(term, field)) { hit = true; break; }
+            if (!hit) return false;
+        }
+        return true;
     }
     private static void ApplyRowVisibility(ModSettingsMenu menu)
     {

@@ -343,6 +343,7 @@ internal static class ModConfigLocalizationPatch
             return;
         }
 
+        MceConfigLabels.RefreshEmptyKey(ui);
         TextMeshProUGUI? warning = ui.DuplicateWarningText;
         // Tell the cell's corner badge (it does not poll the expensive duplicate scan each frame).
         var extras = ui.GetComponentInParent<SettingCellExtras.CellExtras>();

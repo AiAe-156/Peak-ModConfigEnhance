@@ -62,8 +62,57 @@ internal sealed partial class OverviewRepository
         state.groups ??= new(); state.mods ??= new(); state.customColors ??= new(); state.collapsedGroups ??= new();
         state.groups.RemoveAll(g => g == null || string.IsNullOrEmpty(g.id));
         state.mods.RemoveAll(r => r == null || string.IsNullOrEmpty(r.id));
+        state.packGroups ??= new();
         State = state;
         _loadedRevision = _sharedRevision;
+        LoadGroupFiles();
+    }
+
+    private GroupFileStore.Loaded _groupFiles = new();
+    /// <summary>1.1.1：分组在 <c>groups\</c> 下每组一个文件（<see cref="GroupFileStore"/>）。overview.json 里还有分组（旧版写的，
+    /// 或旧格式的整合包带来的）时当作玩家自己的分组并入，随后拆成文件，原文件留一份 overview.json.pre-groups。</summary>
+    private void LoadGroupFiles()
+    {
+        var legacyGroups = State.groups; var personalRules = State.mods;
+        // 1.1.1.a（2026-11-25，L8）：整合包改名 → 旧包的分组并到新包（启动时已跑过一次；这里再跑，游戏中换包也接得上），
+        // 记住的旧包分组清单一并忘掉。
+        bool forgotPacks = false;
+        try
+        {
+            var renamed = PackRenames.Migrate(ConfigRootDirectory);
+            foreach (string action in renamed.Actions) Plugin.Log.LogInfo("[整合包改名] " + action);
+            foreach (string key in State.packGroups.Keys.Where(k => renamed.Retired.Contains(k, StringComparer.OrdinalIgnoreCase)).ToList()) { State.packGroups.Remove(key); forgotPacks = true; }
+        }
+        catch (Exception ex) { Plugin.Log.LogWarning("[整合包改名] 迁移旧包分组失败，下次再试：" + ex.Message); }
+        _groupFiles = GroupFileStore.Load(ConfigRootDirectory, State.packGroups);
+        foreach (string warning in _groupFiles.Warnings) Plugin.Log.LogWarning("[概览] 分组文件读不了，已跳过：" + warning);
+        State.packGroups = _groupFiles.PackGroups;
+        var groups = _groupFiles.Groups.ToList();
+        groups.AddRange(legacyGroups.Where(g => groups.All(k => k.id != g.id)));
+        // The player's own rules (legacy overview.json) win over group files, as a player's group wins over a pack's.
+        var rules = personalRules.ToList();
+        rules.AddRange(_groupFiles.Rules.Where(r => rules.All(k => !k.id.Equals(r.id, StringComparison.OrdinalIgnoreCase) || k.groupId.Length == 0 && Promote(k, r))));
+        State.groups = groups; State.mods = rules;
+        if (_readFailed || legacyGroups.Count == 0 && !_groupFiles.PackGroupsChanged && !forgotPacks) return;
+        try
+        {
+            if (legacyGroups.Count > 0 && File.Exists(StatePath) && !File.Exists(StatePath + ".pre-groups")) File.Copy(StatePath, StatePath + ".pre-groups");
+            lock (_saveLock) Write();
+        }
+        catch (Exception ex) { Plugin.Log.LogWarning("[概览] 把分组拆成单独文件失败，下次保存时再试：" + ex.Message); }
+    }
+    /// <summary>An ungrouped personal rule (order only) takes the group a file gives the mod; always false so the file's rule is not added twice.</summary>
+    private static bool Promote(OverviewModRule personal, OverviewModRule fromFile) { personal.groupId = fromFile.groupId; personal.order = fromFile.order; return false; }
+
+    private void Write()
+    {
+        _groupFiles = GroupFileStore.Save(ConfigRootDirectory, State, _groupFiles, AtomicWrite);
+        var personal = Newtonsoft.Json.Linq.JObject.FromObject(State);
+        // Groups live in groups\*.json; the empty list keeps 1.1.0 able to read this file.
+        personal["schemaVersion"] = 1;
+        personal["groups"] = new Newtonsoft.Json.Linq.JArray();
+        personal["mods"] = Newtonsoft.Json.Linq.JArray.FromObject(State.mods.Where(r => r.groupId.Length == 0 || State.groups.All(g => g.id != r.groupId)));
+        AtomicWrite(StatePath, personal.ToString(Formatting.Indented));
     }
 
     public OverviewModRule GetRule(string id)
@@ -95,7 +144,7 @@ internal sealed partial class OverviewRepository
             if (!State.mods.Any(r => r.id.Equals(rule.id, StringComparison.OrdinalIgnoreCase))) State.mods.Add(rule);
     }
 
-    /// <summary>立即写 overview.json（没有草稿）。写失败会抛异常，调用方写状态行；内存里的修改保留。</summary>
+    /// <summary>立即写 groups\*.json 与 overview.json（没有草稿）。写失败会抛异常，调用方写状态行；内存里的修改保留。</summary>
     public void Save()
     {
         lock (_saveLock)
@@ -109,7 +158,7 @@ internal sealed partial class OverviewRepository
                 try { File.Copy(StatePath, StatePath + ".bad", true); }
                 catch (Exception ex) { Plugin.Log.LogWarning("[概览] 备份读不了的 overview.json 失败：" + ex.Message); }
             }
-            AtomicWrite(StatePath, JsonConvert.SerializeObject(State, Formatting.Indented));
+            Write();
             _readFailed = false;
         }
         _loadedRevision = ++_sharedRevision;

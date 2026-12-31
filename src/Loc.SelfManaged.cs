@@ -82,6 +82,14 @@ internal static partial class Loc
         Dictionary<string, string>? entries = SelectedLanguageGroup?.Entries;
         if (entries != null)
         {
+            foreach(var plugin in BepInEx.Bootstrap.Chainloader.PluginInfos.Values)
+            {
+                if(Plugin.FixNaming(plugin.Metadata.Name)!=settingName)continue;
+                string specific=Specific(plugin.Metadata.GUID,settingName);
+                if(specific.Length==0)specific=Specific(plugin.Metadata.GUID,plugin.Metadata.Name);
+                if(specific.Length!=0)return specific;
+                break;
+            }
             if (entries.TryGetValue(settingName.Trim(), out string? translated) && !string.IsNullOrWhiteSpace(translated)) return translated;
             string raw = RawPluginName(settingName);
             if (raw.Length > 0 && entries.TryGetValue(raw, out translated) && !string.IsNullOrWhiteSpace(translated)) return translated;

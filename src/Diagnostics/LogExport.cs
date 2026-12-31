@@ -16,10 +16,10 @@ internal sealed class LogExportSource
 }
 internal static class LogExport
 {
-    internal static void Save(string destination, IReadOnlyList<LogExportSource> sources, JObject? metadata)
+    internal static void Save(string destination, IReadOnlyList<LogExportSource> sources, JObject? metadata, Action? beforeCommit = null)
     {
         if (sources.Count == 0) throw new IOException("没有选择日志来源。");
-        string temp = destination + "." + Guid.NewGuid().ToString("N") + ".partial";
+        string temp = destination + "." + Guid.NewGuid().ToString("N").Substring(0, 8) + ".partial";
         var handles = new List<(LogExportSource Source, FileStream Stream, long Length, DateTime Created, byte[] Prefix, byte[] Tail)>();
         var started = DateTimeOffset.Now;
         try
@@ -64,6 +64,7 @@ internal static class LogExport
                     using var writer = new StreamWriter(zip.CreateEntry("运行信息.json").Open(), new UTF8Encoding(false)); writer.Write(metadata.ToString());
                 }
             }
+            beforeCommit?.Invoke();
             if (File.Exists(destination)) File.Replace(temp, destination, null); else File.Move(temp, destination);
         }
         finally
@@ -72,11 +73,31 @@ internal static class LogExport
             try { if (File.Exists(temp)) File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
-    internal static string RedactPath(string path)
+    /// <summary>
+    /// 1.1.1.a（同 IGMM 0.0.2）：去掉导出元数据里的个人路径。两遍：
+    /// ① 当前用户目录（不分大小写、\ 与 / 都认、只在路径段边界上替换）→ <c>%USERPROFILE%</c>；
+    /// ② 其余任何 <c>Users\&lt;名字&gt;</c>、<c>Users/&lt;名字&gt;</c>、<c>home/&lt;名字&gt;</c> 段（别的账户、大小写不同、相对写法）→ 名字换成 <c>%USERNAME%</c>。
+    /// Public / Default / Default User / All Users 是系统目录，不算个人信息，保留。日志正文不经过这里（原文导出，界面上已说明）。
+    /// </summary>
+    internal static string RedactPath(string path) => RedactPath(path, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+    internal static string RedactPath(string path, string user)
     {
-        string user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        return user.Length > 0 ? path.Replace(user, "%USERPROFILE%") : path;
+        if (string.IsNullOrEmpty(path)) return path ?? "";
+        user = (user ?? "").TrimEnd('\\', '/');
+        if (user.Length > 0)
+        {
+            string pattern = string.Join(@"[\\/]+", user.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries).Select(System.Text.RegularExpressions.Regex.Escape)) + @"(?=$|[\\/])";
+            path = System.Text.RegularExpressions.Regex.Replace(path, pattern, "%USERPROFILE%", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        }
+        return UserSegment.Replace(path, m => KeptUserFolders.Contains(m.Groups["name"].Value.Trim()) || m.Groups["name"].Value.StartsWith("%", StringComparison.Ordinal)
+            ? m.Value : m.Groups["root"].Value + m.Groups["sep"].Value + "%USERNAME%");
     }
+    // 「Users」前面必须是开头、分隔符、引号、空白或 = ( [ , ;，避免误伤 FooUsers\x 这类名字；「home」只认根目录写法 /home/
+    // （前面是开头、引号、空白等再加一个 /），免得把 plugins\Home\ 这类模组文件夹当成账户。名字止于分隔符、引号或结尾。
+    private static readonly System.Text.RegularExpressions.Regex UserSegment = new(
+        @"(?:(?<=^|[\\/\s""'=(\[,;])(?<root>Users)|(?<=(?:^|[\s""'=(\[,;])/)(?<root>home))(?<sep>[\\/]+)(?<name>[^\\/\r\n""'<>|:*?]+)(?=$|[\\/""'])",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    private static readonly HashSet<string> KeptUserFolders = new(StringComparer.OrdinalIgnoreCase) { "Public", "Default", "Default User", "All Users" };
     internal static bool Sensitive(string name) => System.Text.RegularExpressions.Regex.IsMatch(name, @"password|passwd|secret|token|api[ _-]?key|authorization|credential|密码|密钥|令牌", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     internal static JToken Scrub(JToken token, string key = "")
     {

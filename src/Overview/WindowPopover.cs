@@ -15,11 +15,13 @@ internal sealed class WindowPopover : MonoBehaviour
     private CanvasGroup? _base;
     private bool _wasInteractable, _wasRaycast;
     private static WindowPopover? _active;
+    private WindowPopover? _outer;
     private static int _closedFrame=-1;
     /// <summary>1.1.0（MCE 第 5 章）：有弹出菜单开着（右键 / Y 菜单、筛选、更多）。快捷键页的肩键等手势看它，免得作用到菜单背后的列表。</summary>
     internal static bool AnyOpen => _active != null && _active._shade != null;
     internal static bool TryCloseTop()
     {
+        if(_closedFrame==Time.frameCount)return true;
         if(_active!=null&&_active._shade!=null){_active.Close();_closedFrame=Time.frameCount;return true;}
         return _closedFrame==Time.frameCount;
     }
@@ -54,6 +56,7 @@ internal sealed class WindowPopover : MonoBehaviour
     }
     private void Own(RectTransform shade)
     {
+        _outer=_active!=null && _active!=this && _active._shade!=null && transform.IsChildOf(_active._shade.transform)?_active:null;
         _shade = shade; _active = this;
         _base = GetComponent<CanvasGroup>() ?? gameObject.AddComponent<CanvasGroup>();
         _wasInteractable = _base.interactable; _wasRaycast = _base.blocksRaycasts;
@@ -63,10 +66,12 @@ internal sealed class WindowPopover : MonoBehaviour
     }
     internal void Close()
     {
+        if (_active==this) _active=_outer;
+        _outer=null;
         if (_base != null) { _base.interactable = _wasInteractable; _base.blocksRaycasts = _wasRaycast; _base = null; }
         if (_shade != null) { _shade.gameObject.SetActive(false); Destroy(_shade.gameObject); _shade = null; }
         PublicationNavigation.Invalidate(transform);
     }
-    private void Update(){if(_shade!=null&&Input.GetKeyDown(KeyCode.Escape))TryCloseTop();}
+    private void Update(){if(_active==this&&_closedFrame!=Time.frameCount&&_shade!=null&&Input.GetKeyDown(KeyCode.Escape))TryCloseTop();}
     private void OnDisable()=>Close();
 }

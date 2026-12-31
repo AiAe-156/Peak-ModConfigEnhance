@@ -22,10 +22,9 @@ public class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "com.aiae.modconfigenhance";
     public const string PluginName = "ModConfig Enhance";
-    public const string PluginVersion = "1.1.0";
-    /// <summary>给人看的版本（游戏内说明、导出文件头、日志）。开发期间带字母后缀，确认上线时去掉（见 MODs/AGENTS.md「版本迭代规则」）。
-    /// BepInPlugin 只能用纯数字：BepInEx 解析不了字母后缀，会把版本读成空值导致插件不加载（2026-11-15 实测）。</summary>
-    public const string DisplayVersion = "1.1.0"; // 2026-11-16 上线：去掉开发后缀 .a
+    public const string PluginVersion = "1.1.3";
+    public const string DisplayVersion = PluginVersion;
+    public static bool IsActive => Diagnostics.ManagerActivation.IsActive;
 
     /// <summary>完整版「游戏内模组管理器」（In-Game Mod Manager，IGMM）的 GUID（取自 IGMM Plugin.cs → Updating.ManagerIdentity.Guid）。
     /// 它自带同样的设置页增强与模组概览，两者同开会重复改同一个页面。1.1.0（用户 2026-11-15 定）：检测到 IGMM 已加载时 MCE 整个不加载。</summary>
@@ -34,8 +33,14 @@ public class Plugin : BaseUnityPlugin
     /// IGMM 是否已加载。顺序由上面的 SoftDependency 保证：装了 IGMM 时 BepInEx 先加载它（加进 PluginInfos 并跑完 Awake）再加载本模组；
     /// IGMM 加载失败时 BepInEx 会把它从 PluginInfos 移除，所以「在表里、有实例」就是真的在跑。不用等 Chainloader 结束后再查一次。
     /// </summary>
-    internal static bool InGameModManagerLoaded =>
-        BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(InGameModManagerGuid, out var igmm) && igmm?.Instance != null;
+    internal static bool InGameModManagerLoaded
+    {
+        get
+        {
+            return BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(InGameModManagerGuid, out var igmm)
+                && igmm?.Instance != null;
+        }
+    }
 
     internal static ManualLogSource Log { get; private set; } = null!;
 
@@ -59,10 +64,29 @@ public class Plugin : BaseUnityPlugin
     internal static ConfigEntry<bool> ExportSelectedOnly = null!;
     internal static ConfigEntry<SidebarSortMode> SidebarSort = null!;
 
+    /// <summary>1.1.1.a：快速连按两次反引号键开关日志窗口（见 Overview.LogHotkey）。</summary>
+    internal static ConfigEntry<bool> LogHotkeyEnabled = null!;
+    internal static ConfigEntry<UnityEngine.KeyCode> LogHotkeyKey = null!;
+    internal static ConfigEntry<float> LogHotkeyInterval = null!;
+    internal const string DescLogHotkeyEnabled = "Quickly press the log window key twice to open the log window in any scene (main menu, airport, in a run); the same gesture closes it. Ignored while typing in a text field or the chat box. Applies at once.";
+    internal const string DescLogHotkeyKey = "Key for the double-tap that opens and closes the log window. Default: ` (backquote, the key left of 1). Can also be changed on the Keybindings tab of the Mod overview.";
+    internal const string DescLogHotkeyInterval = "Longest gap in seconds between the two presses (0.15 to 1). Applies at once.";
+
     /// <summary>本模组在 ModConfig 列表里的行名 = 它的 FixNaming(插件名)（1.8.1 ModConfigPlugin.cs）。强制置顶与行名上色按它认行，改名时不用同步。</summary>
     internal static readonly string SelfRowName = FixNaming(PluginName);
 
     private void Awake()
+    {
+        Diagnostics.ManagerActivation.Begin();
+        try { AwakeCore(); }
+        catch (Exception ex)
+        {
+            Diagnostics.ManagerActivation.Fail();
+            try { Logger.LogError("[启动] ModConfig Enhance 初始化失败：" + ex); } catch { }
+        }
+    }
+
+    private void AwakeCore()
     {
         Log = Logger;
         // 1.1.0：与 IGMM 同时安装时整个不加载（不绑 cfg、不写说明文件、不挂任何补丁），避免两个模组重复修改设置页、出现两个概览入口。
@@ -70,24 +94,36 @@ public class Plugin : BaseUnityPlugin
         {
             Log.LogWarning("[共存] 检测到 In-Game Mod Manager（游戏内模组管理器），本模组不加载，避免重复修改设置页。"
                 + " / In-Game Mod Manager detected: ModConfig Enhance will not load, to avoid modifying the settings page twice.");
+            Diagnostics.ManagerActivation.Fail();
             return;
         }
         Diagnostics.RuntimeLogCapture.Start(); // 1.1.0：日志窗口的带时间戳运行日志（同 IGMM 位置）；不加 OnDestroy，监听随进程结束
         BindConfig();
+        // 1.1.1.a（2026-11-25，核对报告 L8）：整合包改名后，在读语言文件、手柄预设、分组之前把旧包键留下的东西接到新包上。
+        try { foreach (string action in Overview.PackRenames.Migrate(Loc.RootDirectory).Actions) Log.LogInfo("[整合包改名] " + action); }
+        catch (Exception ex) { Log.LogWarning("[整合包改名] 迁移旧包文件失败，下次启动再试：" + ex.Message); }
         Loc.EnsureBuiltInFiles();
         NormalizeSelfPin();
 
         Harmony harmony = new(PluginGuid);
+        ManagerPagePatch.Install(harmony);
+        JoinSettingsGuard.Install(harmony);
         // 1.0.3：小数显示是数据正确性（PEAK 3.1 下手打 1.25 会存错），与树形侧栏无关，独立挂载
         ModFloatDisplayPatch.Apply(harmony);
         Log.LogInfo("[小数显示] " + ModFloatDisplayPatch.State);
         SettingsTabActivationPatch.Install(harmony);
+        // 1.1.2.a：其他模组用程序改配置值时，打开中的设置页立即显示新值（不依赖树形侧栏开关）。
+        try { ConfigLiveRefresh.Install(harmony); }
+        catch (Exception ex) { Log.LogError("[即时刷新] 安装失败：" + ex); }
         // 1.1.0：手柄组合键（自由组合）替模组按下它的键盘快捷键。自己挂读键 Postfix（Input.GetKey* 与 ButtonControl 三个属性）
         // 和 InputAction 屏蔽，不依赖树形侧栏开关；打字保护（TypingGuard，挂同样读键点的 Prefix）聚焦时它不注入。
         GamepadCombos.Install(harmony);
         // 1.1.0：「模组概览」独立页面——游戏设置菜单里 ModConfig「模组设置」下方的入口（快捷键页搬迁第 3 章），不依赖树形侧栏开关。
         try { Overview.OverviewController.Register(harmony); }
         catch (Exception ex) { Log.LogError("[模组概览] 注册入口失败：" + ex); }
+        // 1.1.1.a：双击 ` 开关日志窗口（任何场景），不依赖树形侧栏开关。
+        try { Overview.LogHotkey.Install(harmony); }
+        catch (Exception ex) { Log.LogError("[日志快捷键] 安装失败：" + ex); }
         if (EnableTreeLayout.Value)
         {
             ModConfigTreeLayoutPatch.TryApply(harmony);
@@ -104,21 +140,31 @@ public class Plugin : BaseUnityPlugin
             $" / 说明面板: {(EnableDescriptionPanel.Value ? "开" : "关")}" +
             $" / 工具行: {(HideLocalizationButtons.Value ? "仅语言行" : "全开")}" +
             $" / 语言: {(string.IsNullOrEmpty(LanguageFile.Value) ? "跟随游戏" : LanguageFile.Value)}");
+        Diagnostics.ManagerActivation.Complete();
     }
+
+    private void OnDestroy() => Diagnostics.ManagerActivation.Fail();
 
     private void BindConfig()
     {
         const string secLayout = "1. Layout";
-        EnableTreeLayout = Config.Bind(secLayout, "Tree sidebar", true, DescTreeSidebar);
-        EnableDescriptionPanel = Config.Bind(secLayout, "Description panel", true, DescDescriptionPanel);
-        ColourTheme = Config.Bind(secLayout, "Colour theme", ModConfigLook.ThemeMode.Blue, DescColourTheme);
+        EnableTreeLayout = Config.BindManager(secLayout, "Tree sidebar", true, DescTreeSidebar);
+        EnableDescriptionPanel = Config.BindManager(secLayout, "Description panel", true, DescDescriptionPanel);
+        ColourTheme = Config.BindManager(secLayout, "Colour theme", ModConfigLook.ThemeMode.Blue, DescColourTheme);
 
         const string secLoc = "2. Localization";
-        EnableLocalization = Config.Bind(secLoc, "UI localization", true, DescUiLocalization);
-        HideLocalizationButtons = Config.Bind(secLoc, "Hide localization buttons", false, DescHideLocalizationButtons);
+        EnableLocalization = Config.BindManager(secLoc, "UI localization", true, DescUiLocalization);
+        HideLocalizationButtons = Config.BindManager(secLoc, "Hide localization buttons", false, DescHideLocalizationButtons);
         // 翻译改由本模组自己显示后，两个 XUnity 联动开关已删除。ConfigFile.Remove 只删已绑定的项；
         // 没绑定的旧键在 BepInEx 的私有 OrphanedEntries 里，存盘时会原样写回，要从那里删。
         RemoveOrphans(secLoc, "Switch XUnity language with the language file", "Disable XUnity machine translation");
+
+        // 1.1.1.a：与 IGMM 同名同节（4. Diagnostics），两边 cfg 写法一致。
+        const string secDiag = "4. Diagnostics";
+        LogHotkeyEnabled = Config.BindManager(secDiag, "Double-tap to open logs", true, DescLogHotkeyEnabled);
+        LogHotkeyKey = Config.BindManager(secDiag, "Log window key", UnityEngine.KeyCode.BackQuote, DescLogHotkeyKey);
+        LogHotkeyInterval = Config.BindManager(secDiag, "Double-tap interval", LogHotkeyTap.DefaultInterval,
+            new ConfigDescription(DescLogHotkeyInterval, new AcceptableValueRange<float>(LogHotkeyTap.MinInterval, LogHotkeyTap.MaxInterval)));
 
         const string secState = "3. State";
         LanguageFile = Config.Bind(secState, "Language file", "",

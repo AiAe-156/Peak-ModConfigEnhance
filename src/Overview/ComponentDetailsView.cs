@@ -35,7 +35,7 @@ internal static class ComponentDetailsView
         var rootMod=SharedRelationshipSnapshot.Metadata(graph,key)?.Mod;
         var panel = OverviewUi.CreateModalPanel("MCE_ComponentDetails", 940, 680); if (panel == null) return;
         var labels = new ComponentRelationshipLabels(graph, mods, components);
-        string name = owner?.Name ?? labels?.Name(key) ?? key; // 1.1.0（MCE）：没有组件别名（Rule.alias）
+        string name = owner!=null ? OverviewLanguageBridge.ComponentName(owner.Key,owner.Name) : labels?.Name(key) ?? key; // 1.1.0（MCE）：没有组件别名（Rule.alias）
         var heading = OverviewUi.Text(panel, name, 22);
         OverviewUi.PlaceClipped(heading, 22, 10, panel.rect.width - 44, 32);
         var content = Rows(panel, 50, Mathf.Max(28, panel.rect.height - 110), out var scroll);
@@ -201,6 +201,16 @@ internal static class ComponentDetailsView
         Render(true);
         var close = OverviewUi.Button(panel, Loc.T("Close", "关闭", "關閉"), OverviewUi.CloseModal, 115, 34);
         OverviewUi.Bottom((RectTransform)close.transform, panel.rect.width - 137, 16);
+        if(owner!=null)
+        {
+            var rename=TranslationTools.ActionButton(panel,Loc.T("Display name","改译名","改譯名"),22,panel.rect.height-51,134,34,()=>
+                OverviewUi.Ask(Loc.T("Display name","显示名称","顯示名稱"),
+                    new[]{(owner.Name,Loc.Specific("component:"+owner.Key,owner.Name))},values=>{
+                        if(!Loc.WriteExternalTranslations(new[]{Loc.ScopedKey("component:"+owner.Key,owner.Name)},values[0].Trim(),out var error))
+                            throw new System.IO.IOException(error);
+                        changed?.Invoke();
+                    }));
+        }
         int language = Loc.TranslationRevision;
         string context = OverviewDependencyGraphCache.Context; // 1.1.0（MCE）：依赖图缓存不在 SourceUi
         panel.gameObject.AddComponent<ComponentDetailsRefresh>().Tick = () => {

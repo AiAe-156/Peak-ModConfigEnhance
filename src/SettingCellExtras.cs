@@ -25,30 +25,77 @@ namespace ModConfigEnhance;
 internal static class SettingCellExtras
 {
     private const float LabelGap = 8f, DefaultGap = 10f;
-    /// <summary>The three button columns, measured from the control host's centre (ModConfig puts its Default button at
-    /// x = +186 from the centre). Right to left: Clear, Save, Default. Each 84 wide, 6 apart.</summary>
     /// <summary>1.1.4 (user, old MCE screenshot): one button column, Default on top and Clear under it when the setting
     /// can be cleared; a row with only Default centres it. No Save button (edits take effect at once).</summary>
     internal enum Column { Default, Clear }
-    private const float ButtonWidth = 76f, ButtonHeight = 18f, RightEdge = 186f + 45f;
+    private const float ButtonWidth = 68f, ButtonHeight = 16f, RightEdge = 186f + 45f;
     internal static float ColumnCentre(Column column) => RightEdge - ButtonWidth / 2f;
     /// <summary>Left edge of the reserved button area; stretched controls end a little before it.</summary>
     internal static float ButtonsLeft => RightEdge - ButtonWidth;
     internal static void PlaceButton(RectTransform button, Column column, bool stacked = false)
     {
         button.anchorMin = button.anchorMax = button.pivot = new Vector2(.5f, .5f);
-        button.sizeDelta = new Vector2(ButtonWidth, stacked ? ButtonHeight : 24f);
+        button.sizeDelta = new Vector2(ButtonWidth, stacked ? ButtonHeight : 22f);
         float y = !stacked ? 0f : column == Column.Default ? ButtonHeight / 2f + 1f : -ButtonHeight / 2f - 1f;
         button.anchoredPosition = new Vector2(ColumnCentre(column), y);
     }
-    /// <summary>Make a stretched control end before the button columns (works for any anchoring).</summary>
-    internal static void FitControl(RectTransform control)
+    internal static RectTransform? KeyBox(Transform binding) => binding.Find("Key Button Input") as RectTransform;
+
+    // Preserve native anchors and initial offsets. A slider shortened on a wide page must
+    // be able to recover its original length when the parent becomes narrow again.
+    internal static void FitControl(RectTransform control, bool slider = false)
     {
-        if (control.parent is not RectTransform host || host.rect.width < 1) return;
-        float hostRight = host.rect.width / 2f; // host-centre space
-        float wanted = ButtonsLeft - 8f;
-        float currentRight = hostRight * (control.anchorMax.x * 2f - 1f) + control.offsetMax.x;
-        control.offsetMax = new Vector2(control.offsetMax.x + (wanted - currentRight), control.offsetMax.y);
+        if (control.GetComponent<ControlBounds>() == null)
+            control.gameObject.AddComponent<ControlBounds>().Bind(control, slider);
+    }
+
+    internal sealed class ControlBounds : MonoBehaviour
+    {
+        private RectTransform? _rect;
+        private float _nativeRight;
+        private bool _slider, _applying;
+
+        internal void Bind(RectTransform rect, bool slider)
+        {
+            _rect = rect;
+            _nativeRight = rect.offsetMax.x;
+            _slider = slider;
+            Refit();
+        }
+
+        private void OnEnable() => Refit();
+        private void OnRectTransformDimensionsChange() => Refit();
+
+        private void Refit()
+        {
+            if (_applying || _rect == null || _rect.parent is not RectTransform host) return;
+            float width = host.rect.width;
+            if (width < 1f) return;
+            float left = width * (_rect.anchorMin.x - .5f) + _rect.offsetMin.x;
+            float anchor = width * (_rect.anchorMax.x - .5f);
+            float limit = Mathf.Min(width * .5f, ButtonsLeft) - 8f;
+            float right = _slider ? Mathf.Min(anchor + _nativeRight, limit) : limit;
+            // Never force a minimum width across the action column.
+            float offset = Mathf.Max(left, right) - anchor;
+            Vector2 previous = _rect.offsetMax;
+            if (Mathf.Abs(previous.x - offset) < .01f) return;
+            _applying = true;
+            try { _rect.offsetMax = new Vector2(offset, previous.y); }
+            finally { _applying = false; }
+        }
+    }
+
+    internal static void FitKeyBox(InputBindingSettingUI binding)
+    {
+        var box = KeyBox(binding.transform);
+        if (box == null || box.GetComponent<ControlBounds>() != null) return;
+        // Keep the original horizontal left anchor so it moves with the settings row.
+        box.anchorMin = new Vector2(box.anchorMin.x, .5f);
+        box.anchorMax = new Vector2(box.anchorMax.x, .5f);
+        box.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, ModConfigTreeLayoutPatch.CompactControlHeight);
+        box.anchoredPosition = new Vector2(box.anchoredPosition.x, 0f);
+        FitControl(box);
+        if (binding.KeyText != null) { binding.KeyText.fontSizeMax = 18f; binding.KeyText.fontSizeMin = 12f; }
     }
     private static readonly Color DefaultColor = new(0.72f, 0.72f, 0.70f, 0.78f);
     private static readonly Color ConflictColor = new(0.95f, 0.62f, 0.30f, 1f);
@@ -58,6 +105,9 @@ internal static class SettingCellExtras
         try
         {
             if (cell == null || cell.m_settingsContentParent == null) return;
+            // A recycled cell can acquire a different binding even if the row is already compact.
+            var binding = cell.m_settingsContentParent.GetComponentInChildren<InputBindingSettingUI>(true);
+            if (binding != null && cell.transform.Find("LinkageInset") == null) FitKeyBox(binding);
             IBepInExProperty? property = Property(cell);
             if (property == null) return;
             var extras = cell.GetComponent<CellExtras>() ?? cell.gameObject.AddComponent<CellExtras>();
@@ -140,11 +190,14 @@ internal static class SettingCellExtras
         private RectTransform? _defaultChips;
         private float _laidOutWidth = -1;
         private string _laidOutTitle = "";
+        private CanvasGroup? _chipAlpha;
 
         internal void Bind(SettingsUICell cell, IBepInExProperty property)
         {
             _cell = cell; _property = property;
-            string? value = DefaultText(property.ConfigBase);
+            string? value = LinkageLanguage.Adapted(property.ConfigBase) && property.ConfigBase.DefaultValue is bool flag
+                ? flag.ToString() : DefaultText(property.ConfigBase);
+            if (value != null) value = LinkageLanguage.Option(property.ConfigBase,value);
             if (value != null && cell.m_text != null)
             {
                 if (_default == null)
@@ -161,7 +214,7 @@ internal static class SettingCellExtras
                 }
                 // 1.1.3 (user): "默认：" stays plain text; the value itself sits in a rounded chip (keys as key chips),
                 // the whole group right-aligned against the left edge of the white box.
-                _default.text = Loc.Get("META_DEFAULT") + "：";
+                _default.text = LinkageLanguage.Meta(property.ConfigBase,"META_DEFAULT") + (LinkageLanguage.Code(property.ConfigBase)=="en" ? ": " : "：");
                 _defaultValue = value;
                 _defaultKeys = KeyValues(property.ConfigBase);
             }
@@ -170,38 +223,20 @@ internal static class SettingCellExtras
             _laidOutWidth = -1;
         }
 
-        private bool _keyBoxDone;
-        /// <summary>Keybind cells: the white key box was 50 high and ran under the buttons; make it the same 30-high
-        /// box as other cells, ending just before the Save / Default buttons.</summary>
-        private void FitKeyBox()
-        {
-            if (_keyBoxDone || _cell?.m_settingsContentParent == null) return;
-            var binding = _cell.m_settingsContentParent.GetComponentInChildren<InputBindingSettingUI>(true);
-            if (binding == null) { _keyBoxDone = true; return; }
-            var host = (RectTransform)binding.transform;
-            var box = host.Find("Key Button Input") as RectTransform;
-            if (box == null || host.rect.width < 1 || box.rect.width < 1) return;
-            float leftmost = float.MaxValue;
-            foreach (Transform child in host)
-                if (child is RectTransform button && (child.name == "MCE_SaveSetting" || child.GetComponent<PeakMenuButton>() != null) && child.gameObject.activeSelf)
-                    leftmost = Mathf.Min(leftmost, button.anchoredPosition.x - button.rect.width / 2f);
-            if (leftmost == float.MaxValue) leftmost = 186f - 45f;
-            var corners = new Vector3[4]; box.GetWorldCorners(corners);
-            float left = host.InverseTransformPoint(corners[0]).x - host.rect.center.x;
-            float right = leftmost - 8f;
-            if (right - left < 60f) right = left + 60f; // still make it one line high; narrow pages accept a short box
-            box.anchorMin = box.anchorMax = box.pivot = new Vector2(.5f, .5f);
-            box.sizeDelta = new Vector2(right - left, ModConfigTreeLayoutPatch.CompactControlHeight);
-            box.anchoredPosition = new Vector2((left + right) / 2f, 0f);
-            if (binding.KeyText != null) { binding.KeyText.fontSizeMax = 18f; binding.KeyText.fontSizeMin = 12f; }
-            _keyBoxDone = true;
-        }
+        private void OnRectTransformDimensionsChange() => _laidOutWidth = -1;
 
         private void LateUpdate()
         {
-            FitKeyBox();
             if (_cell == null || _cell.m_text == null) return;
             var title = _cell.m_text;
+            if (_property != null && LinkageLanguage.Adapted(_property.ConfigBase) && _default != null && _defaultChips != null)
+            {
+                var config = _property.ConfigBase;
+                float opacity = Equals(config.BoxedValue,config.DefaultValue) ? .57f : 1f;
+                _default.alpha = DefaultColor.a * opacity;
+                if (_chipAlpha == null) _chipAlpha = _defaultChips.GetComponent<CanvasGroup>() ?? _defaultChips.gameObject.AddComponent<CanvasGroup>();
+                if (!Mathf.Approximately(_chipAlpha.alpha,opacity)) _chipAlpha.alpha = opacity;
+            }
             float width = ((RectTransform)title.transform).rect.width;
             if (Mathf.Abs(width - _laidOutWidth) < .5f && title.text == _laidOutTitle) { RefreshConflict(); return; }
             _laidOutWidth = width; _laidOutTitle = title.text;
@@ -257,7 +292,7 @@ internal static class SettingCellExtras
                 if (control is Scrollbar || control.GetComponent<PeakMenuButton>() != null || control.name == "MCE_SaveSetting" || control.name == "MCE_KeyConflict") continue;
                 if (control.GetComponentInParent<TMP_Dropdown>() is TMP_Dropdown parent && parent != control) continue;
                 var binding = control.GetComponent<InputBindingSettingUI>();
-                var target = binding != null ? (binding.transform.Find("Key Button Input") as RectTransform ?? (RectTransform)control.transform) : (RectTransform)control.transform;
+                var target = binding != null ? (KeyBox(binding.transform) ?? (RectTransform)control.transform) : (RectTransform)control.transform;
                 target.GetWorldCorners(corners);
                 left = Mathf.Min(left, host.InverseTransformPoint(corners[0]).x);
             }
@@ -284,7 +319,7 @@ internal static class SettingCellExtras
             _nativeWarning = binding.DuplicateWarningText;
             if (_chip != null || _cell?.m_text == null) return;
             // 1.1.3 (user): a small corner badge on the key box (like the overview's status chips), not a "!" block.
-            var host = (RectTransform)(binding.transform.Find("Key Button Input") ?? binding.transform);
+            var host = KeyBox(binding.transform) ?? (RectTransform)binding.transform;
             var chip = new GameObject("MCE_KeyConflict", typeof(RectTransform), typeof(Image), typeof(Button));
             _chip = (RectTransform)chip.transform; _chip.SetParent(host, false);
             var image = chip.GetComponent<Image>(); image.color = Color.clear; // the 18x18 box is the hit area

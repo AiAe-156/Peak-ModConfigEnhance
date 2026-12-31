@@ -1,4 +1,5 @@
 #nullable enable
+using System;
 using System.Collections.Generic;
 using PEAKLib.ModConfig;
 using PEAKLib.ModConfig.Components;
@@ -33,10 +34,10 @@ internal static class MceConfigLabels
             if (cell == null || cell.m_settingsContentParent == null) continue;
             var input = cell.m_settingsContentParent.GetComponentInChildren<SettingInputUICell>(true);
             if (input?._listeningSetting is not IBepInExProperty property) continue;
-            string name = property.GetDisplayName() ?? "";
-            if (cell.m_text != null) cell.m_text.text = Loc.TranslateExternal(name);
+            RefreshTitle(cell, property);
+            if (input is InputBindingSettingUI binding) RefreshEmptyKey(binding);
             foreach (TMP_Dropdown dropdown in cell.GetComponentsInChildren<TMP_Dropdown>(true))
-                TranslateOptions(dropdown);
+                TranslateOptions(dropdown,property);
         }
 
         if (menu.SectionTabController == null) return;
@@ -45,11 +46,40 @@ internal static class MceConfigLabels
             if (row == null) continue;
             var button = row.GetComponent<ModdedTABSButton>();
             var text = row.GetComponentInChildren<TextMeshProUGUI>(true);
-            if (button != null && text != null && !string.IsNullOrEmpty(button.category)) text.text = Loc.TranslateExternal(button.category);
+            if (button != null && text != null && !string.IsNullOrEmpty(button.category))
+                text.text = LinkageLanguage.Section(menu,button.category);
         }
     }
 
-    private static void TranslateOptions(TMP_Dropdown dropdown)
+    internal static void RefreshEmptyKey(InputBindingSettingUI binding)
+    {
+        var label = binding.KeyText;
+        if (label == null || label.text is not ("None" or "无" or "無")) return;
+        if (binding._listeningSetting is not IBepInExProperty property || property.ConfigBase == null) return;
+        label.text = Loc.ShowingOriginal ? "None" : LinkageLanguage.Words(property.ConfigBase,"None","无","無");
+    }
+
+    internal static void RefreshTitle(SettingsUICell cell, IBepInExProperty property)
+    {
+        var title = cell.m_text;
+        if (title == null) return;
+        if (cell.localizedText != null) cell.localizedText.autoSet = false;
+        var localized = title.GetComponent<LocalizedText>();
+        if (localized != null) localized.autoSet = false;
+
+        string key = property.ConfigBase?.Definition.Key ?? "";
+        string name = property.GetDisplayName() ?? "";
+        if (IsPlaceholder(name)) name = key;
+        string translated = LinkageLanguage.Title(property,name);
+        if (!LinkageLanguage.Adapted(property.ConfigBase)) translated = Loc.TranslateExternal(translated);
+        translated=Loc.ForEntry(property.ConfigBase,key,translated);
+        title.text = IsPlaceholder(translated) ? name : translated;
+    }
+
+    private static bool IsPlaceholder(string value) =>
+        string.IsNullOrWhiteSpace(value) || value.TrimStart().StartsWith("LOC:", StringComparison.OrdinalIgnoreCase);
+
+    private static void TranslateOptions(TMP_Dropdown dropdown, IBepInExProperty property)
     {
         OriginalOptions originals = dropdown.GetComponent<OriginalOptions>() ?? dropdown.gameObject.AddComponent<OriginalOptions>();
         // 选项数变了（ModConfig 重新 Setup 过）就重新记原文
@@ -62,7 +92,9 @@ internal static class MceConfigLabels
         bool changed = false;
         for (int i = 0; i < dropdown.options.Count; i++)
         {
-            string shown = Loc.TranslateExternal(originals.Texts[i]);
+            string shown = LinkageLanguage.Option(property.ConfigBase,originals.Texts[i]);
+            if (!LinkageLanguage.Adapted(property.ConfigBase)) shown=Loc.TranslateExternal(shown);
+            shown=Loc.ForEntry(property.ConfigBase,originals.Texts[i],shown);
             if (dropdown.options[i].text != shown) { dropdown.options[i].text = shown; changed = true; }
         }
 
