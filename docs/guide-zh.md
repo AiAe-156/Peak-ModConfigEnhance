@@ -1,6 +1,6 @@
 <a id="overview"></a>
 
-[MCE 首页](../README.md#中文说明) · **简体中文** / [English](guide-en.md)　　[接入步骤](#setup) · [完整示例](../examples/ConfigLinkage/ConfigLinkageExample.cs) · [接入速查](#reference)
+[MCE 首页](../README.md#中文说明) · **简体中文** / [English](guide-en.md)　　[接入步骤](#setup) · [完整示例](../examples/ConfigLinkage/ConfigLinkageExample.cs) · [回退与验收](#compat) · [接入速查](#reference)
 
 # MCE 与 IGMM 模组接入指南
 
@@ -38,7 +38,7 @@ var weather = Config.Bind("Weather", "Enabled", true,
         "MCE.Id=Weather", "PEAK.Label=天气效果|Weather effects"));
 
 var intensity = Config.Bind("Weather", "Rain intensity", 80,
-    new ConfigDescription("Rain intensity (0–100).",
+    new ConfigDescription("Rain intensity (0–100). Used only while weather is on. Turning it off keeps this value. / 降雨强度（0–100）。仅开启天气时生效，关闭后保留此值。",
         new AcceptableValueRange<int>(0, 100),
         "MCE.Parent=Weather", "MCE.ShowIf=Weather",
         "PEAK.Label=降雨强度|Rain intensity"));
@@ -326,10 +326,21 @@ private void OnDestroy() => _logSource?.Dispose();
 
 | 玩家环境 | 作者应保证的行为 |
 | --- | --- |
-| 只有 BepInEx 或原版 ModConfig | 配置照常保存。公开项可能全部显示，模组自行判断值是否生效。 |
+| 无 ModConfig（MC） | 保留 BepInEx 和模组必要前置。游戏中没有 MC 设置入口。退出后编辑 `BepInEx/config/` 下的模组 cfg，重启后验证效果。 |
+| 仅原版 MC | 按原始分区展示。条件项和高级项可能同时可见。玩家可以预先修改暂不生效的参数。 |
+| MC + MCE（v2） | 检查分页、缩进、条件显隐、置灰、搜索和高级折叠。恢复显示后保留原值。 |
+| MC + IGMM（v2） | 重复 MCE 的检查。编辑方案只改草稿，取消后运行值不变，应用后按约定时机生效。 |
 | 旧版管理器 | 新标签可能被忽略或产生警告，保留原始键名和清晰的说明。 |
-| 支持 v2 的 MCE 或 IGMM | 用同一套标签。IGMM 编辑方案时只改草稿，运行逻辑应使用实际生效值。 |
 | 宿主未激活、初始化失败或同时检测到多个不明确的实例 | 继续原有功能和日志，跳过可选注册。 |
+
+### 让原版配置也能独立使用
+
+MCE 和 IGMM 都需要 MC，两者分开测试。只为增强布局添加标签时，保留普通的 `Config.Bind`，不要新增这三者的硬依赖。检查发布清单、插件依赖和启动代码。如果模组本来就需要 MC，明确写出最低要求和不支持的环境。
+
+- **按平铺列表命名。** 新设置按用途分区，相关项放在一起。“右侧边距（像素）”脱离父项也能看懂。保留旧 Section、Key、类型、范围和默认值。用 `ConfigDescription` 补充条件、单位、保留值和生效时机，按支持的语言提供说明。检查原版界面和 cfg 注释。
+- **在读取处判断条件。** 检查实际使用参数的代码、快捷键、缓存和重载路径。关闭天气时有效雨量为 0，保存的强度仍可为 65。折叠高级区不会停用功能。
+- **区分内部项和条件项。** 内部项需要在两种界面都隐藏时，保留已有标签并加入原版 MC 的 `"Hidden"` 和 `"MCE.Hidden=true"`，在列表和搜索中验证。普通条件项不要永久隐藏。隐藏不保护 cfg 内容。
+- **预设和互斥只执行一次。** 业务依赖自动改值时，使用下述独立运行时或等效逻辑。宿主接管后停止重复写入。单独处理手改 cfg 的冲突和重载，首次绑定不会触发 `SetIf`。
 
 只做界面联动无需检测宿主。日志对接可查询 `ModConfigEnhance.Plugin.IsActive` 和 `MceLogApi.ApiVersion`，并检查方法签名。不要用插件版本号推断接口。
 
@@ -346,7 +357,11 @@ dotnet build examples/ConfigLinkage/ConfigLinkageExample.csproj -c Release "-p:G
 
 产物为 `examples/ConfigLinkage/bin/Release/netstandard2.1/ConfigLinkageExample.dll`，构建不会自动安装。插件模拟显示模式、标记样式和预设，不会生成真实游戏标记。天气开关是本指南的独立小例子。
 
-**验收清单**　分别在无管理器、仅 MCE、仅 IGMM 下测试。切换三种模式，检查快捷键始终保留。反复隐藏和恢复，检查值与焦点。搜索、清空搜索、重载配置、恢复默认和切换方案后再检查一次。
+**四环境回归**　每次新增或修改联动，用同一份业务 DLL、相同语言和必要前置准备四个独立环境。装 MC 的三组使用同一构建。先从空配置启动，再分别载入同一份带非默认值的旧 cfg，核对原始键、类型、范围、默认值和保存值，检查缺项或重复项。
+
+1. 用第 01 节的天气示例验证读值。强度设为 65，关闭天气，确认实际雨量为 0。保持关闭，在 MC 或 cfg 中把强度改为 37，重载或重启后雨量仍为 0。重新开启后应为 37。增强界面中可先在开启时设为 37，再关闭并重启。
+2. 对实际模组逐个切换模式，检查快捷键、焦点、搜索与清空、恢复默认和方案切换。测试预设、互斥时记录写入次数。通过实际效果或读值日志确认生效，截图只能证明显示。
+3. 每组分别记录加载版本、DLL 哈希、配置差异、截图和生效证据。标明通过（PASS）、失败（FAIL，附复现步骤）或缺测（BLOCKED，附原因）。一组通过不能代替另一组。
 
 <a id="reference"></a>
 ## 接入速查

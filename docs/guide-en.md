@@ -1,6 +1,6 @@
 <a id="overview"></a>
 
-[MCE home](../README.md#english) · [简体中文](guide-zh.md) / **English**　　[Setup](#setup) · [Example plugin](../examples/ConfigLinkage/ConfigLinkageExample.cs) · [Quick reference](#reference)
+[MCE home](../README.md#english) · [简体中文](guide-zh.md) / **English**　　[Setup](#setup) · [Example plugin](../examples/ConfigLinkage/ConfigLinkageExample.cs) · [Fallback and testing](#compat) · [Quick reference](#reference)
 
 # Integrating your mod with MCE and IGMM
 
@@ -38,7 +38,7 @@ var weather = Config.Bind("Weather", "Enabled", true,
         "MCE.Id=Weather", "PEAK.Label=天气效果|Weather effects"));
 
 var intensity = Config.Bind("Weather", "Rain intensity", 80,
-    new ConfigDescription("Rain intensity (0–100).",
+    new ConfigDescription("Rain intensity (0–100). Used only while weather is on. Turning it off keeps this value. / 降雨强度（0–100）。仅开启天气时生效，关闭后保留此值。",
         new AcceptableValueRange<int>(0, 100),
         "MCE.Parent=Weather", "MCE.ShowIf=Weather",
         "PEAK.Label=降雨强度|Rain intensity"));
@@ -326,10 +326,21 @@ Players can open **Runtime Logs → Custom logs**, choose your source and filter
 
 | Player environment | Expected behavior |
 | --- | --- |
-| BepInEx alone or stock ModConfig | Settings still save. All public entries may be visible. Your mod decides when to use them. |
+| No ModConfig (MC) | Keep BepInEx and your mod’s required dependencies. There is no MC settings menu. Quit, edit the mod’s cfg under `BepInEx/config/` and restart to verify the effect. |
+| Stock MC only | Players see the original sections. Conditional and advanced settings may all appear together. Players can edit inactive settings in advance. |
+| MC + MCE (v2) | Check pages, indentation, visibility, disabled controls, search and advanced groups. Restoring a control preserves its value. |
+| MC + IGMM (v2) | Repeat the MCE checks. Profile edits affect the draft. Cancelling leaves live values unchanged. Applied changes take effect at the documented time. |
 | Older manager | New tags may be ignored or produce warnings. Keep original keys and useful descriptions. |
-| MCE or IGMM with v2 support | Use the same tags. An uncommitted IGMM profile edit affects the draft. Gameplay should read applied values. |
 | Inactive or failed host, or ambiguous instances | Keep normal functionality and logging. Skip optional registration. |
+
+### Make the original settings usable on their own
+
+Both MCE and IGMM require MC. Test them separately. For layout tags alone, keep ordinary `Config.Bind` calls and avoid adding hard dependencies on any of the three plugins. Check your manifest, plugin dependencies and startup code. If your mod already requires MC, document its minimum requirements and unsupported environments.
+
+- **Name settings for a flat list.** Group new settings by task and keep related entries together. “Right margin (pixels)” makes sense without a parent label. Preserve existing sections, keys, types, ranges and defaults. Use `ConfigDescription` to explain conditions, units, retained values and when changes take effect in each supported language. Check the stock UI and cfg comments.
+- **Check conditions where values are used.** Cover gameplay code, shortcuts, caches and reloads. With weather off, effective rainfall is 0 even if the saved intensity is 65. Collapsing an advanced group leaves the feature active.
+- **Separate internal and conditional settings.** To hide internal entries in both interfaces, keep existing tags and add stock MC’s `"Hidden"` and `"MCE.Hidden=true"`. Check the list and search. Keep ordinary conditional settings accessible. Hiding an entry does not protect its cfg contents.
+- **Run presets and exclusions once.** If gameplay relies on assignments, use the standalone runtime below or equivalent logic. Avoid duplicate writes when a host takes over. Handle conflicts in hand-edited files and reloads explicitly. Initial binding does not trigger `SetIf`.
 
 UI tags require no host detection. For log integration, check `ModConfigEnhance.Plugin.IsActive`, `MceLogApi.ApiVersion` and method signatures. A plugin version string alone cannot tell you which interfaces are available.
 
@@ -346,7 +357,11 @@ dotnet build examples/ConfigLinkage/ConfigLinkageExample.csproj -c Release "-p:G
 
 The build produces `examples/ConfigLinkage/bin/Release/netstandard2.1/ConfigLinkageExample.dll` without installing it. The sample models display modes, marker styles and presets. It draws no actual markers. The weather switch is a separate example in this guide.
 
-**Test checklist.** Test without a manager, with MCE alone and with IGMM alone. Try all three modes and check the shortcut. Hide and restore a control to check its value and focus. Repeat after searching, clearing search, reloading settings, resetting defaults and switching profiles.
+**Test all four environments** whenever you add or change a rule. Use separate installations with the same mod DLL, language and required dependencies. Use the same MC build in the three environments that include it. Start with empty configurations, then load copies of the same older cfg with non-default values. Compare keys, types, ranges, defaults and saved values. Check for missing or duplicate entries.
+
+1. Try the weather example in section 01. Set intensity to 65, turn weather off and verify that rainfall is 0. While weather is off, change intensity to 37 in stock MC or the cfg. Reload or restart. Rainfall should remain 0 until you enable weather, then return to 37. In an enhanced UI, you can set 37 while weather is on, then turn it off and restart.
+2. Cycle through each mode in your mod. Check shortcuts, focus, searching and clearing search, resetting defaults and switching profiles. Count writes for presets and mutually exclusive settings. Verify the effect in game or log the effective value. Screenshots only establish what the UI shows.
+3. Record loaded versions, the DLL hash, configuration differences, screenshots and evidence of actual behavior for each environment. Report PASS, FAIL with steps to reproduce, or BLOCKED with the reason. A result from one environment cannot stand in for another.
 
 <a id="reference"></a>
 ## Quick reference

@@ -76,6 +76,10 @@ config.Bind("Display", "Hold seconds", 1f,
 
 ### 改值与无管理器兼容
 
+**回退约定**　保留原始分区、键、类型、范围和默认值。让名称在平铺列表中可以独立理解，在 `ConfigDescription` 写明单位、生效条件、是否保留值和刷新时机。仅加布局标签不需要新增 MC、MCE 或 IGMM 硬依赖。内部项若要同时从原版 MC 和增强界面隐藏，给每个内部项保留原生 `"Hidden"` 并加 `"MCE.Hidden=true"`。不要永久隐藏普通条件项，也不要在 cfg 存放秘密。
+
+**[四环境回归](docs/guide-zh.md#compat)**　分别测试无 MC、仅原版 MC、MC + MCE、MC + IGMM。MCE 与 IGMM 互斥。使用同一业务 DLL，检查新建配置和旧配置重载。验证失效分支不影响运行、恢复后沿用保存值、预设和互斥只写一次，IGMM 草稿不改运行值。按环境分别留存配置差异、截图和实际读值。缺测要注明原因。
+
 `MCE.SetIf=Preset=>Size=16` 在条件引用的配置发生变化且条件满足时写入同一 ConfigFile 的目标。目标支持 Id 或原始地址，值支持布尔、有限数字、枚举成员和带引号的字符串。一次性预设可重复声明多个目标。首次绑定、搜索、折叠不会触发写值。重新载入中实际变更的来源会参与计算。目标超范围、冲突、普通循环和 IGMM 运行中的延迟目标会跳过并告警。成对互斥使用 `MCE.SetIf=Primary=>Secondary=false` 和 `MCE.SetIf=Secondary=>Primary=false`，两个目标只接受这对规则，同帧最后打开的一方胜出。
 
 仅用标签时，无管理器环境沿用普通配置。需要独立逻辑时将 [核心](src/ConfigLinkageCore.cs) 和 [运行时](src/ConfigLinkageRuntime.cs) 一起编入插件，引用 `ModConfigEnhance` 命名空间。绑定完毕后创建 `new ConfigLinkageRuntime(Config, message => Logger.LogWarning(message))`，在主线程 LateUpdate 调用 `Flush()`，销毁时调用 `Dispose()`。每个文件一个实例。管理器注册该文件时自动接管写值。业务读取用 `runtime.IsEffective(entry)` 或 `runtime.GetEffective(entry, fallback)`，直接读取 `entry.Value` 始终得到保存值。无需引用管理器 DLL。v1 作者可以继续使用原标签。
@@ -137,6 +141,10 @@ For example, apply this tag to entries stored under Weather and Audio. Both appe
 - `MCE.Hidden=true` removes the entry and its linked descendants from the manager's list and search. Vanilla ModConfig does not honor v2 tags. Visibility changes preserve stored values. IGMM previews edited values while runtime consumers keep delivered values until activation. Inactive profile edits stay in the draft. Unloaded plugins retain raw editing when tags are unavailable.
 
 ### Assignments and standalone plugins
+
+**Fallback rules.** Preserve original sections, keys, types, ranges and defaults. Use names that make sense in a flat list. Document units, conditions, retained values and update timing in `ConfigDescription`. Layout tags alone require no new hard dependency on MC, MCE or IGMM. To hide internal entries in both stock MC and enhanced menus, keep the native `"Hidden"` tag and add `"MCE.Hidden=true"` to each internal entry. Keep ordinary conditional entries accessible and secrets out of cfg files.
+
+**[Four-environment regression checks](docs/guide-en.md#compat).** Test without MC, with stock MC only, with MC + MCE and with MC + IGMM. Never load MCE and IGMM together. Use the same mod DLL with fresh and existing configurations. Verify that inactive settings have no effect, reactivation uses saved values, presets and exclusions write once, and IGMM drafts leave live values unchanged. Record configuration differences, screenshots and effective values separately for each environment. Explain any missing tests.
 
 `MCE.SetIf=Preset=>Size=16` assigns a literal to an Id or raw address in the same ConfigFile when a referenced setting changes and the condition holds. Use booleans, finite numbers, enum members or quoted strings. Repeat for multiple targets. Binding, searching and folding do not write. Changes during reload can trigger rules. Invalid ranges, conflicts, general cycles and deferred IGMM runtime targets are skipped with a warning. For two exclusive switches use only `MCE.SetIf=Primary=>Secondary=false` and `MCE.SetIf=Secondary=>Primary=false` on those targets. The last switch enabled in a batch wins.
 
